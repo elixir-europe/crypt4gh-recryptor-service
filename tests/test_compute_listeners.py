@@ -491,6 +491,20 @@ def test_listener_boundaries_require_client_tls_and_isolate_routes(
         assert client.get(f'{pulsar_url}/info').status_code == 404
 
 
+def test_public_listener_does_not_allow_cross_origin_browser_access(
+        compute_listeners: Annotated[ComputeListeners, pytest.fixture]) -> None:
+    with compute_listeners.public_client() as client:
+        response = client.options(
+            f'{compute_listeners.public_url}/get_compute_key_info',
+            headers={
+                'Origin': 'https://galaxy.example.org',
+                'Access-Control-Request-Method': 'POST',
+                'Access-Control-Request-Headers': 'authorization,content-type',
+            })
+
+    assert 'access-control-allow-origin' not in response.headers
+
+
 @pytest.mark.parametrize('credential', ['untrusted', 'expired', 'server', 'same-ca'])
 def test_unapproved_certificates_cannot_reach_internal_listener(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture], credential: str) -> None:
