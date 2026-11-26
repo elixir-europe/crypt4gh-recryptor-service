@@ -22,9 +22,10 @@ The design has two caller paths:
 - Trusted Pulsar-side code uses a client certificate for the two header-recryption routes. It does not receive the user's Keycloak token.
 - The public user path continues through the existing nginx proxy. The public path must not expose the header-recryption routes without their required certificate check.
 - The Pulsar path is an internal HTTPS entry point on a separate port. It must require a verified certificate from an authorized client. The deployment must prevent access that bypasses the check.
-- Both entry points use the same compute-key state. The design must establish safe behavior for concurrent requests before implementation approval.
+- Both entry points use the same compute-key state. The recorded demo does not rely on concurrent requests succeeding. It does not claim that current file-based key storage is safe for concurrent requests. Failed requests may be retried after checking the service state.
 - The existing Crypt4GH public-key association is not Keycloak identity-to-keypair authorization. This proof of concept does not claim to bind a Keycloak user to a public key or a compute keypair. Possession and protection of the compute header remain part of the security model.
-- A separate Keycloak role, per-job authorization, OpenBao integration, and changes to Galaxy grants are outside this specification.
+- Command-line operations must use a unique temporary directory for each request and clean it up after use.
+- A separate Keycloak role, per-job authorization, OpenBao integration, and changes to Galaxy grants are outside this specification. A later OpenBao design will cover persistent compute keys and headers that need to be stored, including their concurrent access.
 
 ## User-side sign-in
 
@@ -81,6 +82,7 @@ This specification does not establish that the current demo deployment meets tho
 - A missing, untrusted, expired, or otherwise rejected client certificate must not reach the Pulsar recryption operations. Trust must not extend to unrelated server certificates merely because they share an issuer.
 - A client certificate identifies a holder of its private key, not a particular program. The deployment must restrict use of the private key and prevent a tool from using trusted code as an unrestricted recryption proxy.
 - The compute header is sensitive authority. A trusted certificate alone does not establish that a request belongs to a particular Keycloak user.
+- Temporary files used by command-line operations must be isolated in a unique directory for each request. Cleanup must not remove files belonging to another request. Failures must not silently leave sensitive temporary files without reporting the failure.
 - TLS verification must remain enabled. The production service must not require Docker.
 
 ## Behavioral acceptance tests
@@ -91,14 +93,14 @@ This specification does not establish that the current demo deployment meets tho
 4. The allowed Galaxy browser origin can use the existing user flow. An unrelated origin cannot use the protected browser flow. Test applicable private-network browser behavior separately.
 5. A client with the authorized certificate can use both recryption routes. A client with no certificate, an untrusted certificate, or an expired certificate cannot use them.
 6. Attempts to reach each protected route through the wrong entry point fail. Public nginx access cannot bypass certificate enforcement for the Pulsar routes.
-7. Both entry points use the same compute-key state. Concurrent key requests and recryption requests do not corrupt state or return inconsistent key information.
+7. Both entry points use the same compute-key state for the recorded demo. Command-line requests use distinct temporary directories, and cleanup does not remove another request's files. The demo does not claim general concurrent key-storage safety.
 8. A real browser and local Keycloak integration test exercises sign-in and token checking. Other token-validation tests use controlled test responses and do not require Docker.
 9. In the supported Pulsar deployment, trusted steps can access the plan and certificate. Tool containers cannot read the client private key, other users' protected job files, or compute headers that they do not need. The test also checks network restrictions.
 10. Review the specification and deployment instructions for clear ownership of nginx, Keycloak, certificates, OpenStack rules, and the Galaxy plan fix. Do not claim these controls exist until verified.
 
 ## Open questions and User Check-in
 
-- Confirm the two-entry-point design, the port allocation, and how both entry points safely share state. The current compute service starts multiple workers and uses an in-process lock; this is not evidence of cross-process synchronization.
+- Confirm the two-entry-point design, the port allocation, and how both entry points access the same compute-key state. The current compute service starts multiple workers and uses an in-process lock; this is not evidence of cross-process synchronization. Address persistent key and header storage and its concurrency in the separate OpenBao design.
 - Confirm the local callback address, browser trust, and communication between the command-line sign-in and the running one-worker service.
 - Confirm Keycloak introspection response claims, audience configuration, and the policy for eligible human users versus other realm identities.
 - Confirm who owns changes to the existing public nginx configuration and how the deployment prevents direct access to protected routes.
