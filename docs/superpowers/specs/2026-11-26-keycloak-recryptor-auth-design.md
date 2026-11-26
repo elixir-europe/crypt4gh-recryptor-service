@@ -23,7 +23,7 @@ The design has two caller paths:
 - Trusted Pulsar-side code uses a client certificate for the two header-recryption routes. It does not receive the user's Keycloak token.
 - The public user path continues through the existing nginx proxy. The public path must not expose the header-recryption routes without their required certificate check.
 - The Pulsar path is an internal HTTPS entry point on a separate port. It must require a verified certificate from an authorized client. The deployment must prevent access that bypasses the check.
-- Both entry points use the same compute-key state. The recorded demo does not rely on concurrent requests succeeding. It does not claim that current file-based key storage is safe for concurrent requests. Failed requests may be retried after checking the service state.
+- Both entry points use the same compute-key state. The recorded demo does not rely on concurrent requests succeeding. It does not claim that current file-based key storage is safe for concurrent requests. Failed requests may be retried after checking the service state. The implementation plan must define who checks the state and what they check before a retry.
 - The existing Crypt4GH public-key association is not Keycloak identity-to-keypair authorization. This proof of concept does not claim to bind a Keycloak user to a public key or a compute keypair. Possession and protection of the compute header remain part of the security model.
 - Command-line operations must use a unique temporary directory for each request and clean it up after use.
 - A separate Keycloak role, per-job authorization, OpenBao integration, and changes to Galaxy grants are outside this specification. A later OpenBao design will cover persistent compute keys and headers that need to be stored, including their concurrent access.
@@ -34,7 +34,7 @@ The user starts sign-in from the local recryptor's command line. The local recry
 
 The exact callback address and how the command-line process communicates with the running local service require verification. The callback must not expose authorization codes or tokens through logs. The existing local HTTPS certificate is for the browser-to-local-service connection; it is not reused as a Pulsar client certificate.
 
-The local service currently starts four worker processes. A token held in one worker is not automatically available to another. The preferred proof-of-concept approach is one local-service worker. The design must verify that sign-in, callback, and later requests use the same in-memory state.
+The local service currently starts four worker processes during normal non-development startup. A token held in one worker is not automatically available to another. The preferred proof-of-concept approach is one local-service worker. The design must verify that sign-in, callback, and later requests use the same in-memory state.
 
 ## Browser-origin dependency
 
@@ -97,7 +97,10 @@ This specification does not establish that the current demo deployment meets tho
 7. Both entry points use the same compute-key state for the recorded demo. Command-line requests use distinct temporary directories, and cleanup does not remove another request's files. The demo does not claim general concurrent key-storage safety.
 8. A real browser and local Keycloak integration test exercises sign-in and token checking. Other token-validation tests use controlled test responses and do not require Docker.
 9. In the supported Pulsar deployment, trusted steps can access the plan and certificate. Tool containers cannot read the client private key, other users' protected job files, or compute headers that they do not need. The test also checks network restrictions.
-10. Review the specification and deployment instructions for clear ownership of nginx, Keycloak, certificates, OpenStack rules, and the Galaxy plan fix. Do not claim these controls exist until verified.
+
+## Documentation verification
+
+Review the specification and deployment instructions for clear ownership of nginx, Keycloak, certificates, OpenStack rules, and the Galaxy plan fix. Do not claim these controls exist until verified.
 
 ## Future work and guidance for broader deployments
 
@@ -109,7 +112,7 @@ This specification does not establish that the current demo deployment meets tho
 
 ## Open questions and User Check-in
 
-- Confirm the two-entry-point design, the port allocation, and how both entry points access the same compute-key state. The current compute service starts multiple workers and uses an in-process lock; this is not evidence of cross-process synchronization. Address persistent key and header storage and its concurrency in the separate OpenBao design.
+- Confirm the two-entry-point design, the port allocation, and how both entry points access the same compute-key state. During normal non-development startup, the current compute service starts multiple workers and uses an in-process lock; this is not evidence of cross-process synchronization. Address persistent key and header storage and its concurrency in the separate OpenBao design.
 - Confirm the local callback address, browser trust, and communication between the command-line sign-in and the running one-worker service.
 - Confirm Keycloak introspection response claims, audience configuration, and whether the expected client registration can be checked reliably. Service-account handling beyond the demo is future work.
 - Confirm the nginx changes to send to the BSC developer and how the deployment prevents direct access to protected routes.
