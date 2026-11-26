@@ -2,7 +2,7 @@
 
 ## Status
 
-Draft for review. This specification records the agreed proof-of-concept design and the open decisions. It does not authorize implementation until the user approves it.
+Updated after the pre-implementation check-in. This specification records the agreed proof-of-concept design and the deployment facts that still need verification. Review this revision with the implementation plan before dispatching implementation.
 
 ## Goal
 
@@ -30,17 +30,17 @@ The design has two caller paths:
 
 ## User-side sign-in
 
-The user starts sign-in from the local recryptor's command line. The local recryptor opens the user's browser. Keycloak authenticates the user and returns the sign-in response to the local recryptor. The local recryptor checks that the response belongs to a pending sign-in and completes the code exchange with PKCE.
+The user starts the local service with the existing `user` command. The service starts its local HTTPS listener, then opens the browser for sign-in. Keycloak authenticates the user and redirects the browser to the local callback. The service checks that the response matches a pending sign-in and completes the code exchange with PKCE. It refuses recryption requests until sign-in succeeds and after the token expires. To sign in again, the user restarts the service. There is no separate sign-in command or local control socket.
 
-The exact callback address and how the command-line process communicates with the running local service require verification. The callback must not expose authorization codes or tokens through logs. The existing local HTTPS certificate is for the browser-to-local-service connection; it is not reused as a Pulsar client certificate.
+The proposed default callback is `https://localhost:61357/auth/callback`. Confirm the exact registered callback URI and browser trust in the demo setup. The callback must not expose authorization codes or tokens through logs. The existing local HTTPS certificate is for the browser-to-local-service connection; it is not reused as a Pulsar client certificate.
 
-The local service currently starts four worker processes during normal non-development startup. A token held in one worker is not automatically available to another. The preferred proof-of-concept approach is one local-service worker. The design must verify that sign-in, callback, and later requests use the same in-memory state.
+The local service currently starts four worker processes during normal non-development startup. A token held in one worker is not automatically available to another. The proof of concept uses one local-service worker. Verify that startup, callback, and later requests use the same in-memory state.
 
 ## Browser-origin dependency
 
 [Recryptor PR #3](https://github.com/elixir-europe/crypt4gh-recryptor-service/pull/3) is an open dependency. It restricts the browser origins that can call user mode. The sign-in design must preserve that boundary and work with a configured Galaxy origin.
 
-CORS is not authentication. New sign-in routes must resist unsolicited browser actions and reject responses that do not match a pending sign-in. Browser private-network permission and preflight behavior must be tested for the supported browsers. The exact browser behavior depends on the browser and version.
+CORS is not authentication. Only service startup initiates sign-in. The callback must reject responses that do not match a pending sign-in. Test sign-in, the Galaxy flow, and applicable private-network permission and preflight behavior in Chrome and Safari on macOS. Record the browser versions.
 
 ## Compute-side entry points
 
@@ -51,7 +51,7 @@ The preferred design uses two HTTPS entry points:
 | Public user path, through nginx | User-side recryptor | `POST /get_compute_key_info` | Keycloak access token |
 | Internal Pulsar path | Trusted Pulsar-side code | `POST /recrypt_header_to_job_key` and `POST /recrypt_header_to_user_key` | Trusted client certificate |
 
-The user entry point must not offer an unchecked recryption route. The Pulsar entry point must not offer an unchecked key-information route. The treatment of `GET /info` and other non-sensitive routes remains an operator-facing decision; they must not provide an authentication bypass.
+The user entry point must not offer an unchecked recryption route. The Pulsar entry point must not offer an unchecked key-information route. Keep `GET /info` on the user-facing compute listener without expanding its existing nginx exposure. Do not add it to the Pulsar listener for the demo. Non-sensitive routes must not provide an authentication bypass.
 
 The HTTPS server must verify the client certificate against a narrowly defined trust policy. The certificate and its private key are separate from the Pulsar server certificate. The private key must not be available to tool containers.
 
@@ -59,17 +59,17 @@ Uvicorn can require client certificates for a connection. Inspection of the lock
 
 ## Keycloak and deployment
 
-Keycloak provides a public client registration for the user-side recryptor and a confidential client registration for the compute recryptor's token checks. The local client must not contain the compute recryptor's client credential. Keycloak must issue an access token with an audience the compute recryptor can check. The intended design also checks that the token was issued through the expected user-side client registration, subject to confirming which claims Keycloak returns. The public client ID is not a secret, and this check does not prove which software or device started sign-in.
+Keycloak provides a public client registration for the user-side recryptor and a confidential client registration for the compute recryptor's token checks. The local client must not contain the compute recryptor's client credential. The compute recryptor must verify through Keycloak that the token is active, unexpired, issued by the configured realm, and intended for the compute service. The demo does not check which client registration obtained the token. A token from another client registration can therefore work if it meets all the required checks.
 
 A separate developer is responsible for providing a bare-bones Keycloak instance through Ansible. The recryptor configuration changes are to be proposed through reviewed pull requests. Ansible is expected to configure the demo's Keycloak registrations and provision the compute-side client credential. It must also provision the Pulsar client certificate and private key, configure the trust relationship, and protect secret material from tool containers. The existing internal CA creates server-use host certificates; client-certificate issuance needs explicit configuration. Administrative access to Keycloak is a deployment responsibility and must not be granted to the compute recryptor for token checks.
 
-The OpenStack deployment may need a network rule for the internal Pulsar entry point. External traffic continues through the login-node nginx proxy, which BSC manages. Required nginx changes must be prepared and sent to the BSC developer for manual application. A later Ansible-managed internal proxy is a possible deployment change, not part of this proof of concept. Confirm the available port and the public proxy's routes and certificate checks with the deployment operators.
+The OpenStack deployment may need a network rule for the internal Pulsar entry point. The login-node nginx proxy and the compute service run on separate hosts. Only the nginx host may access the user-facing compute listener directly. Nginx must verify the upstream HTTPS certificate. BSC manages the proxy. Prepare the required nginx changes and send them to the BSC developer for manual application. A later Ansible-managed internal proxy is outside this proof of concept. Confirm the available internal port, nginx routes, and deployment controls with the operators.
 
 Production use of the recryptor must not require Docker. A local development setup may use a temporary Keycloak container for full sign-in tests. Most automated tests must not require a running Keycloak instance.
 
 ## Galaxy and Pulsar dependency
 
-Galaxy currently puts compute headers in a protection plan under the job's `configs` directory. The default tool-container configuration mounts that directory. The Galaxy developer must resolve the exposure of compute headers to tools before the end-to-end security claim is made.
+Galaxy currently puts compute headers in a protection plan under the job's `configs` directory. The default tool-container configuration mounts that directory. The Galaxy developer owns the change that protects compute headers from tools. The supported deployment must verify that protection before making the end-to-end security claim.
 
 Galaxy sends encrypted data and the compute header to Pulsar over a protected connection. Trusted code on the Pulsar side handles recryption and decryption. The compute deployment is responsible for protecting onward transfers, job files, credentials, and plaintext from other users' jobs. Jobs of the same user need not be isolated from each other for this design's authorization goal.
 
@@ -79,6 +79,7 @@ This specification does not establish that the current demo deployment meets tho
 
 - Compute mode must not silently fall back to unauthenticated access when required configuration is absent or an authentication service fails. Existing unauthenticated compute deployments must update their configuration.
 - User-side access tokens, authorization codes, PKCE state, client credentials, compute headers, client private keys, and the compute private-key passphrase must not appear in logs or error messages. This includes development output and subprocess failures.
+- For key generation and header recryption, start a short-lived Python runner without a shell. Send the compute private-key passphrase through a private pipe to the runner's standard input. Do not pass the secret in command arguments or the runner's environment, or write it to a temporary file. The runner calls the pinned Crypt4GH Python functions; the key-generation code must not change state in the web worker.
 - An invalid or missing user token must not cause key creation or other protected work. A Keycloak outage must not be treated as successful authentication.
 - A missing, untrusted, expired, or otherwise rejected client certificate must not reach the Pulsar recryption operations. Trust must not extend to unrelated server certificates merely because they share an issuer.
 - A client certificate identifies a holder of its private key, not a particular program. The deployment must restrict use of the private key and prevent a tool from using trusted code as an unrestricted recryption proxy.
@@ -89,15 +90,15 @@ This specification does not establish that the current demo deployment meets tho
 ## Behavioral acceptance tests
 
 1. A user signs in through Keycloak and requests compute key information. An eligible user in the configured realm succeeds without a separate role.
-2. Missing, altered, inactive, expired, wrong-issuer, or wrong-audience tokens are rejected without creating a compute key. If the expected user-side client registration can be verified from Keycloak's response, a token issued through a different client is also rejected. If Keycloak is unavailable, the request fails without performing protected work.
-3. The local service reuses a valid in-memory token, requires sign-in after expiry or restart, and does not persist a refresh token. The callback rejects unmatched or replayed sign-in responses.
+2. Missing, altered, inactive, expired, wrong-issuer, or wrong-audience tokens are rejected without creating a compute key. A token that meets the required checks succeeds even if the introspection response does not identify the client registration. If Keycloak is unavailable, the request fails without performing protected work.
+3. The local service starts browser sign-in after its HTTPS listener is ready and refuses recryption before sign-in succeeds. It reuses a valid in-memory token, requires a service restart to sign in again after expiry, and does not persist a refresh token. The callback rejects unmatched or replayed sign-in responses.
 4. The allowed Galaxy browser origin can use the existing user flow. An unrelated origin cannot use the protected browser flow. Test applicable private-network browser behavior separately.
 5. A client with the authorized certificate can use both recryption routes. A client with no certificate, an untrusted certificate, or an expired certificate cannot use them.
 6. Attempts to reach each protected route through the wrong entry point fail. Public nginx access cannot bypass certificate enforcement for the Pulsar routes.
 7. Both entry points use the same compute-key state for the recorded demo. Command-line requests use distinct temporary directories, and cleanup does not remove another request's files. The demo does not claim general concurrent key-storage safety.
 8. A real browser and local Keycloak integration test exercises sign-in and token checking. Other token-validation tests use controlled test responses and do not require Docker.
-9. In the supported Pulsar deployment, trusted steps can access the plan and certificate. Tool containers cannot read the client private key, other users' protected job files, or compute headers that they do not need. The test also checks network restrictions.
-10. With development output enabled, successful and failed subprocess calls do not disclose the compute private-key passphrase in logs or error messages. Tests use a non-secret test value.
+9. In the supported Pulsar deployment, trusted steps can access the compute header and client credentials. Tool containers cannot read the client private key, other users' protected job files, or compute headers that they do not need. The test also checks network restrictions.
+10. Generate an encrypted compute key and use it to recrypt a synthetic header with a non-secret test passphrase. Verify that the value is absent from the runner's process arguments, environment, and temporary files. With development output enabled, verify that successful and failed calls do not disclose it in logs or errors.
 
 ## Documentation verification
 
@@ -113,11 +114,11 @@ Review the specification and deployment instructions for clear ownership of ngin
 
 ## Open questions and User Check-in
 
-- Confirm the two-entry-point design, the port allocation, and how both entry points access the same compute-key state. During normal non-development startup, the current compute service starts multiple workers and uses an in-process lock; this is not evidence of cross-process synchronization. Address persistent key and header storage and its concurrency in the separate OpenBao design.
-- Confirm the local callback address, browser trust, and communication between the command-line sign-in and the running one-worker service.
-- Confirm Keycloak introspection response claims, audience configuration, and whether the expected client registration can be checked reliably. Service-account handling beyond the demo is future work.
+- Confirm the listener bindings, the internal port, and how both entry points access the same compute-key state. During normal non-development startup, the current compute service starts multiple workers and uses an in-process lock; this is not evidence of cross-process synchronization. Address persistent key and header storage and its concurrency in the separate OpenBao design.
+- Confirm the exact registered local callback URI and browser trust in Chrome and Safari. Sign-in starts in the one-worker service at startup.
+- Confirm the Keycloak introspection response and audience configuration for the required token checks. The demo does not check the originating client registration. Service-account handling beyond the demo is future work.
 - Confirm the nginx changes to send to the BSC developer and how the deployment prevents direct access to protected routes.
-- Confirm the Galaxy change and the supported Pulsar container isolation test with the Galaxy developer.
-- Determine how to prevent unrelated local processes from reading the compute private-key passphrase in command-line arguments. The current command passes the passphrase as an argument.
+- Confirm the header protection and supported Pulsar isolation test with the Galaxy developer. The Galaxy developer chooses how to protect the header.
+- Confirm how the compute operator will verify the private-pipe runner in the supported deployment. Use a non-secret marker until that verification is complete.
 
-**User Check-in:** Review the committed specification and resolve material open questions before implementation planning or implementation. If the preferred direct certificate design is not feasible, return to the user before selecting a proxy.
+**User Check-in:** Review the committed specification and plan before implementation dispatch. Confirm material deployment details without treating unverified controls as established. If the direct certificate design is not feasible, return to the user before selecting a proxy.
