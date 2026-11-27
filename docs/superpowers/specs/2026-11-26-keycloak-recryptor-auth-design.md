@@ -67,7 +67,7 @@ The login-node nginx proxy and the compute service run on separate hosts. The ex
 
 Nginx must verify the upstream HTTPS certificate. BSC manages the proxy. Prepare the nginx routing or TLS changes needed for the demo and send them to the BSC developer for manual application. A later Ansible-managed internal proxy is outside this proof of concept. Confirm the available internal port, nginx routes, and existing external access controls with the operators.
 
-Production use of the recryptor must not require Docker. A local development setup may use a temporary Keycloak container for full sign-in tests. Most automated tests must not require a running Keycloak instance.
+Production use of the recryptor must not require Docker. The opt-in browser integration test requires Docker to run a temporary Keycloak instance. The ordinary test suite requires neither Docker nor a running Keycloak instance.
 
 ## Galaxy and Pulsar dependency
 
@@ -98,7 +98,7 @@ This specification does not establish that the current demo deployment meets tho
 5. A client with the authorized certificate can use both recryption routes. A client with no certificate, an untrusted certificate, or an expired certificate cannot use them.
 6. External clients cannot reach either compute listener directly and cannot use the Pulsar routes through nginx. Direct connections from the internal network still require a valid Keycloak token for compute-key requests and mutual TLS for recryption. Attempts to reach a protected route on the wrong listener fail.
 7. Both entry points use the same compute-key state for the recorded demo. Command-line requests use distinct temporary directories, and cleanup does not remove another request's files. The demo does not claim general concurrent key-storage safety.
-8. A real browser and local Keycloak integration test exercises sign-in and token checking. Other token-validation tests use controlled test responses and do not require Docker.
+8. The opt-in integration test uses a real browser and a temporary Keycloak instance running in Docker to exercise sign-in and token checking. Other token-validation tests use controlled test responses and do not require Docker.
 9. In the supported Pulsar deployment, trusted steps can access the compute header and client credentials. Tool containers cannot read the client private key, other users' protected job files, or compute headers that they do not need. Record what tool containers can reach over the network. Do not assume new restrictions on internal traffic.
 10. Generate an encrypted compute key and use it to recrypt a synthetic header with a non-secret test passphrase. Verify that the value is absent from the runner's process arguments, environment, and temporary files. With development output enabled, verify that successful and failed calls do not disclose it in logs or errors.
 
