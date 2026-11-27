@@ -22,7 +22,7 @@ The design has two caller paths:
 - The proof of concept trusts Keycloak's authentication of the user. It does not establish the identity or integrity of the user-side software or device.
 - Trusted Pulsar-side code uses a client certificate for the two header-recryption routes. It does not receive the user's Keycloak token.
 - The public user path continues through the existing nginx proxy. The public path must not expose the header-recryption routes without their required certificate check.
-- The Pulsar path is an internal HTTPS entry point on a separate port. It must require a verified certificate from an authorized client. The deployment must prevent access that bypasses the check.
+- Bind the Pulsar HTTPS listener to the existing private network on a separate port. Use mutual TLS: Pulsar verifies the recryptor's server certificate and hostname, and the recryptor requires a verified certificate from an authorized Pulsar client. No route may bypass that check. Defer new firewall and OpenStack rules for this connection.
 - Both entry points use the same compute-key state. The recorded demo does not rely on concurrent requests succeeding. It does not claim that current file-based key storage is safe for concurrent requests. Failed requests may be retried after checking the service state. The implementation plan must define who checks the state and what they check before a retry.
 - The existing Crypt4GH public-key association is not Keycloak identity-to-keypair authorization. This proof of concept does not claim to bind a Keycloak user to a public key or a compute keypair. Possession and protection of the compute header remain part of the security model.
 - Command-line operations must use an atomically created, access-restricted temporary directory for each request and clean it up after use.
@@ -63,7 +63,7 @@ Keycloak provides a public client registration for the user-side recryptor and a
 
 A separate developer is responsible for providing a bare-bones Keycloak instance through Ansible. The recryptor configuration changes are to be proposed through reviewed pull requests. Ansible is expected to configure the demo's Keycloak registrations and provision the compute-side client credential. It must also provision the Pulsar client certificate and private key, configure the trust relationship, and protect secret material from tool containers. The existing internal CA creates server-use host certificates; client-certificate issuance needs explicit configuration. Administrative access to Keycloak is a deployment responsibility and must not be granted to the compute recryptor for token checks.
 
-The OpenStack deployment may need a network rule for the internal Pulsar entry point. The login-node nginx proxy and the compute service run on separate hosts. Only the nginx host may access the user-facing compute listener directly. Nginx must verify the upstream HTTPS certificate. BSC manages the proxy. Prepare the required nginx changes and send them to the BSC developer for manual application. A later Ansible-managed internal proxy is outside this proof of concept. Confirm the available internal port, nginx routes, and deployment controls with the operators.
+The login-node nginx proxy and the compute service run on separate hosts. Only the nginx host may access the user-facing compute listener directly. Nginx must verify the upstream HTTPS certificate. BSC manages the proxy. Prepare the required nginx changes and send them to the BSC developer for manual application. A later Ansible-managed internal proxy is outside this proof of concept. Confirm the available internal port, nginx routes, and deployment controls with the operators.
 
 Production use of the recryptor must not require Docker. A local development setup may use a temporary Keycloak container for full sign-in tests. Most automated tests must not require a running Keycloak instance.
 
@@ -97,12 +97,12 @@ This specification does not establish that the current demo deployment meets tho
 6. Attempts to reach each protected route through the wrong entry point fail. Public nginx access cannot bypass certificate enforcement for the Pulsar routes.
 7. Both entry points use the same compute-key state for the recorded demo. Command-line requests use distinct temporary directories, and cleanup does not remove another request's files. The demo does not claim general concurrent key-storage safety.
 8. A real browser and local Keycloak integration test exercises sign-in and token checking. Other token-validation tests use controlled test responses and do not require Docker.
-9. In the supported Pulsar deployment, trusted steps can access the compute header and client credentials. Tool containers cannot read the client private key, other users' protected job files, or compute headers that they do not need. The test also checks network restrictions.
+9. In the supported Pulsar deployment, trusted steps can access the compute header and client credentials. Tool containers cannot read the client private key, other users' protected job files, or compute headers that they do not need. Record what tool containers can reach over the network. Do not assume new firewall or OpenStack restrictions on the Pulsar-to-recryptor connection.
 10. Generate an encrypted compute key and use it to recrypt a synthetic header with a non-secret test passphrase. Verify that the value is absent from the runner's process arguments, environment, and temporary files. With development output enabled, verify that successful and failed calls do not disclose it in logs or errors.
 
 ## Documentation verification
 
-Review the specification and deployment instructions for clear ownership of nginx, Keycloak, certificates, OpenStack rules, and the Galaxy plan fix. Do not claim these controls exist until verified.
+Review the specification and deployment instructions for clear ownership of nginx, Keycloak, certificates, network controls used by the demo, and the Galaxy plan fix. Do not claim these controls exist until verified.
 
 ## Future work and guidance for broader deployments
 
@@ -117,7 +117,7 @@ Review the specification and deployment instructions for clear ownership of ngin
 - Confirm the listener bindings, the internal port, and how both entry points access the same compute-key state. During normal non-development startup, the current compute service starts multiple workers and uses an in-process lock; this is not evidence of cross-process synchronization. Address persistent key and header storage and its concurrency in the separate OpenBao design.
 - Confirm the exact registered local callback URI and browser trust in Chrome and Safari. Sign-in starts in the one-worker service at startup.
 - Confirm the Keycloak introspection response and audience configuration for the required token checks. The demo does not check the originating client registration. Service-account handling beyond the demo is future work.
-- Confirm the nginx changes to send to the BSC developer and how the deployment prevents direct access to protected routes.
+- Confirm the nginx changes to send to the BSC developer and how the deployment restricts direct access to the user-facing listener to nginx. Verify that no path to the Pulsar routes bypasses mutual TLS.
 - Confirm the header protection and supported Pulsar isolation test with the Galaxy developer. The Galaxy developer chooses how to protect the header.
 - Confirm how the compute operator will verify the private-pipe runner in the supported deployment. Use a non-secret marker until that verification is complete.
 
