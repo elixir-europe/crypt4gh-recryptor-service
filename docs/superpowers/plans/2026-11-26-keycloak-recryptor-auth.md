@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.10+, FastAPI, Uvicorn, HTTPX, Typer, pytest, Crypt4GH, Keycloak, nginx, Ansible, OpenStack, Galaxy and Pulsar.
 
-**Spec:** [Keycloak authentication for the compute recryptor](../specs/2026-11-26-keycloak-recryptor-auth-design.md), revision `48413ea`.
+**Spec:** [Keycloak authentication for the compute recryptor](../specs/2026-11-26-keycloak-recryptor-auth-design.md), revision `e327f8f`.
 
 **Status:** The user approved the plan and the design choices recorded here. This revision is for user review before implementation dispatch. Deployment facts and verification results remain open.
 
@@ -56,7 +56,8 @@
 
 - [ ] **Write failing local flow tests.** Drive service startup, callback, and the existing user route against one running user service. Use controlled Keycloak exchanges for the fast suite. Verify that the HTTPS listener is ready before the browser opens and that requests before sign-in or after expiry do not reach compute. Verify that a successful sign-in serves later requests without another sign-in and that restarting the service starts a new sign-in. Check that no token or refresh credential is written to disk. Reject unsolicited browser initiation and unmatched or replayed callbacks. Check that failures and access logs omit synthetic token, code, PKCE state, and verifier values. Verify the configured Galaxy origin can use the existing flow and an unrelated origin cannot.
 - [ ] **Verify red**, then implement startup and the callback with one user worker. Keep tokens and pending state in memory, and discard refresh credentials. Do not reuse the local browser-service TLS key for Pulsar. Preserve the configured Galaxy origin boundary; CORS alone does not authorize starting or completing sign-in. Keep TLS verification on for Keycloak and compute requests.
-- [ ] **Verify green and refactor.** Run `uv run --locked pytest tests/test_user_auth.py`. Keep the browser test skipped unless `RUN_KEYCLOAK_BROWSER_TEST=1` is set. With the fixtures and demo registrations in place, run `RUN_KEYCLOAK_BROWSER_TEST=1 uv run --locked pytest tests/integration/test_keycloak_browser.py` against real local Keycloak and the Task 1 listener. Document the required fixture configuration alongside the command. Test startup sign-in and the Galaxy flow in Chrome and Safari on macOS. Record browser versions and the applicable private-network permission and preflight results separately. A temporary Keycloak container is optional for local testing, not a production dependency.
+- [ ] **Verify green and refactor.** Run `uv run --locked pytest tests/test_user_auth.py` without Docker or a live Keycloak instance.
+- [ ] **Run the opt-in Docker-backed browser test.** Skip this test unless `RUN_KEYCLOAK_BROWSER_TEST=1` is set. When selected, require a running Docker daemon. The fixture starts a temporary local Keycloak container, configures the test registrations, and removes the container after the test. With Docker running, run `RUN_KEYCLOAK_BROWSER_TEST=1 uv run --locked pytest tests/integration/test_keycloak_browser.py` against the container and the Task 1 listener. Document the prerequisites and fixture configuration alongside the command. Test startup sign-in and the Galaxy flow in Chrome and Safari on macOS. Record browser versions and the applicable private-network permission and preflight results separately.
 
 ## Task 3: Protect Crypt4GH Command Files and Diagnostics
 
@@ -90,6 +91,6 @@
 
 ## Verification and Handoff
 
-- [ ] For each executable slice: show the expected failing behavior, make the smallest change that passes, record the standalone refactor checkpoint, and rerun the relevant tests. Keep ordinary automated tests Docker-free and the live browser test opt-in. Run `uv run --locked pytest` for the final ordinary suite.
+- [ ] For each executable slice: show the expected failing behavior, make the smallest change that passes, record the standalone refactor checkpoint, and rerun the relevant tests. Run `uv run --locked pytest` for the final ordinary suite without Docker. Record the result of the separate opt-in Docker-backed browser test from Task 2.
 - [ ] Check spec acceptance coverage: Task 1 covers tests 2, 5 and the listener portion of 6 and 7; Task 2 covers tests 1, 3, 4 and 8; Task 3 covers temporary files in test 7 and passphrase protection in test 10; Task 4 covers tests 6, 7, 9, and the runner portion of test 10 in the supported deployment, plus the separate documentation verification.
 - [ ] Review changed behavior with the user and run the applicable pragmatic-programmer and clean-code checks before marking the feature done. Record the commands, results, manual observations, and any checks that the deployment owners still need to run.
