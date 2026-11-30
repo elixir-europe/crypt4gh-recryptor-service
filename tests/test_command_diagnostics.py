@@ -1,0 +1,115 @@
+"""Check the real Crypt4GH subprocess boundary with non-secret markers."""
+
+import asyncio
+import base64
+import io
+import os
+from pathlib import Path
+import sys
+import traceback
+
+from crypt4gh import header
+import crypt4gh.keys
+from nacl.public import PrivateKey
+import pytest
+
+from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair,
+                                               crypt4gh_recrypt_header)
+from crypt4gh_recryptor_service.storage import HeaderFile
+
+
+MARKER = 'non-secret-passphrase-marker'
+
+
+def _observe_exec(monkeypatch):
+    original = asyncio.create_subprocess_exec
+    observed = []
+
+    async def observe(*args, **kwargs):
+        observed.append((args, kwargs.get('env')))
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', observe)
+    monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', MARKER)
+    monkeypatch.setenv(f'TEST_{MARKER}', 'present')
+    monkeypatch.setenv('PATH', f'{Path(sys.executable).parent}{os.pathsep}{os.environ["PATH"]}')
+    return observed
+
+
+def _assert_private_exec(observed, output):
+    assert MARKER not in output
+    assert observed, 'the operation must use a real subprocess without a shell'
+    for args, environment in observed:
+        assert MARKER not in repr(args)
+        assert environment is not None
+        assert all(MARKER not in name and MARKER not in value for name, value in environment.items())
+
+
+def test_key_generation_keeps_passphrase_out_of_process_and_diagnostics(tmp_path, monkeypatch, capsys):
+    observed = _observe_exec(monkeypatch)
+    private_path = tmp_path / 'compute.priv'
+    public_path = tmp_path / 'compute.pub'
+
+    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test', verbose=True))
+
+    captured = capsys.readouterr()
+    _assert_private_exec(observed, captured.out + captured.err)
+    assert private_path.is_file() and public_path.is_file()
+    crypt4gh.keys.get_private_key(private_path, lambda: MARKER)
+    assert all(MARKER.encode() not in path.read_bytes() for path in tmp_path.rglob('*')
+               if path.is_file())
+
+
+def test_recryption_keeps_passphrase_private_and_produces_usable_header(tmp_path, monkeypatch, capsys):
+    observed = _observe_exec(monkeypatch)
+    private_path = tmp_path / 'compute.priv'
+    public_path = tmp_path / 'compute.pub'
+    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test'))
+    observed.clear()
+    capsys.readouterr()
+
+    recipient = PrivateKey.generate()
+    recipient_path = tmp_path / 'recipient.pub'
+    recipient_path.write_text('-----BEGIN CRYPT4GH PUBLIC KEY-----\n' +
+                              base64.b64encode(bytes(recipient.public_key)).decode() +
+                              '\n-----END CRYPT4GH PUBLIC KEY-----\n')
+    sender = PrivateKey.generate()
+    session_key = os.urandom(32)
+    packet = header.make_packet_data_enc(0, session_key)
+    compute_public = crypt4gh.keys.get_public_key(public_path)
+    encrypted = header.serialize(header.encrypt(packet, [(0, bytes(sender), compute_public)]))
+    input_header = HeaderFile(tmp_path, base64.b64encode(encrypted).decode(), write_to_storage=True)
+
+    output_header = asyncio.run(crypt4gh_recrypt_header(
+        input_header, private_path, recipient_path, decryption_passphrase=MARKER, verbose=True))
+
+    captured = capsys.readouterr()
+    _assert_private_exec(observed, captured.out + captured.err)
+    keys, _ = header.deconstruct(io.BytesIO(base64.b64decode(output_header.content)),
+                                 [(0, bytes(recipient), None)])
+    assert keys == [session_key]
+    assert all(MARKER.encode() not in path.read_bytes() for path in tmp_path.rglob('*')
+               if path.is_file())
+
+
+def test_runner_failure_reports_status_without_child_output_or_passphrase(tmp_path, monkeypatch, capsys):
+    original = asyncio.create_subprocess_exec
+    monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', MARKER)
+
+    # A real child is controlled only to force a known failure and hostile output.
+    async def failing_child(*args, **kwargs):
+        script = ('import json,os,sys; secret=json.load(sys.stdin)["passphrase"]; '
+                  'leaked=any(secret in value for value in [*sys.argv,*os.environ.values()]); '
+                  'print(secret); print(secret, file=sys.stderr); sys.exit(8 if leaked else 7)')
+        return await original(sys.executable, '-c', script, *args[1:], **kwargs)
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', failing_child)
+    with pytest.raises(RuntimeError) as excinfo:
+        asyncio.run(crypt4gh_generate_keypair(tmp_path / 'key.priv', tmp_path / 'key.pub',
+                                             MARKER, 'test', verbose=True))
+
+    captured = capsys.readouterr()
+    rendered = ''.join(traceback.format_exception(excinfo.value)) + captured.out + captured.err
+    assert MARKER not in rendered
+    assert 'generate-keypair' in rendered
+    assert 'exit status 7' in str(excinfo.value)
