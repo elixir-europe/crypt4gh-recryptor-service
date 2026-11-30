@@ -1,4 +1,30 @@
+from pathlib import Path
+import re
+import ssl
+
 from crypt4gh_recryptor_service.util import run_in_subprocess
+from cryptography import x509
+from cryptography.x509.oid import ExtendedKeyUsageOID
+
+
+def validate_pulsar_client_certificate(path: str):
+    """Require a single non-CA client certificate as the TLS trust anchor."""
+    try:
+        pem = Path(path).read_bytes()
+        if not re.fullmatch(rb'\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+'
+                            rb'-----END CERTIFICATE-----\s*', pem):
+            raise ValueError
+        certificate = x509.load_pem_x509_certificate(pem)
+        constraints = certificate.extensions.get_extension_for_class(x509.BasicConstraints).value
+        usages = certificate.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+        if constraints.ca or ExtendedKeyUsageOID.CLIENT_AUTH not in usages:
+            raise ValueError
+        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        context.load_verify_locations(cafile=path)
+        if not hasattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN'):
+            raise ValueError
+    except (OSError, ValueError, x509.ExtensionNotFound):
+        raise ValueError('Required compute authentication configuration is missing') from None
 
 
 def generate_uvicorn_ssl_cert_options(settings):
