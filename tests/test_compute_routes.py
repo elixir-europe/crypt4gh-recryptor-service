@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from crypt4gh_recryptor_service.app import app
 import crypt4gh_recryptor_service.compute as compute_module
+from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                get_compute_settings,
                                                ServerMode,
@@ -94,9 +95,24 @@ def configured_client(tmp_path, monkeypatch):
         ensure_dirs(path)
 
     app.dependency_overrides[get_compute_settings] = lambda: settings
-    with TestClient(app) as client:
-        yield client, settings
+    # Authentication and TLS are exercised over real listeners in
+    # test_compute_auth; these tests isolate the existing route behavior.
+    app.dependency_overrides[require_compute_token] = lambda: None
+    compute_module.internal_app.dependency_overrides[get_compute_settings] = lambda: settings
+
+    class ComputeClients:
+        def __init__(self, public, internal):
+            self.public = public
+            self.internal = internal
+
+        def post(self, path, **kwargs):
+            client = self.public if path == '/get_compute_key_info' else self.internal
+            return client.post(path, **kwargs)
+
+    with TestClient(app) as public, TestClient(compute_module.internal_app) as internal:
+        yield ComputeClients(public, internal), settings
     app.dependency_overrides.clear()
+    compute_module.internal_app.dependency_overrides.clear()
 
 
 @pytest.fixture

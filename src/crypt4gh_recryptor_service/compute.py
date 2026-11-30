@@ -1,8 +1,9 @@
 import asyncio
 from typing import Annotated
 
-from crypt4gh_recryptor_service.app import app, common_info
+from crypt4gh_recryptor_service.app import app, common_info, lifespan
 from crypt4gh_recryptor_service.config import ComputeSettings, get_compute_settings
+from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh_recrypt_header
 from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
                                                ComputeKeyInfoResponse,
@@ -15,9 +16,10 @@ from crypt4gh_recryptor_service.storage import (ComputeKeypairFiles,
                                                 HashedStrFile,
                                                 header_file_from_payload,
                                                 timestamp_is_expired_or_near_expiry)
-from fastapi import Depends, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 
 _compute_key_lock = asyncio.Lock()
+internal_app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.get('/info')
@@ -25,7 +27,7 @@ async def info(settings: Annotated[ComputeSettings, Depends(get_compute_settings
     return common_info(settings)
 
 
-@app.post('/get_compute_key_info')
+@app.post('/get_compute_key_info', dependencies=[Depends(require_compute_token)])
 async def get_compute_key_info(
     params: ComputeKeyInfoParams,
     settings: Annotated[ComputeSettings, Depends(get_compute_settings)],
@@ -81,7 +83,7 @@ def _lookup_compute_keypair_by_id_or_raise(
     return keypair
 
 
-@app.post('/recrypt_header_to_job_key')
+@internal_app.post('/recrypt_header_to_job_key')
 async def recrypt_header_to_job_key(
     params: ComputeRecryptHeaderToJobKeyParams,
     settings: Annotated[ComputeSettings, Depends(get_compute_settings)],
@@ -106,7 +108,7 @@ async def recrypt_header_to_job_key(
     )
 
 
-@app.post('/recrypt_header_to_user_key')
+@internal_app.post('/recrypt_header_to_user_key')
 async def recrypt_header_to_user_key(
     params: ComputeRecryptHeaderToUserKeyParams,
     settings: Annotated[ComputeSettings, Depends(get_compute_settings)],
