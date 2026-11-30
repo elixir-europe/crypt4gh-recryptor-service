@@ -8,6 +8,7 @@ from typing import Any, Callable, Union
 
 from crypt4gh_recryptor_service.util import ensure_dirs
 from dotenv import dotenv_values
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic_settings.sources import PydanticBaseSettingsSource
 import yaml
@@ -176,6 +177,15 @@ class ComputeSettings(Settings):
     compute_key_id_prefix: str = DEFAULT_COMPUTE_KEY_ID_PREFIX
     compute_key_expiration_delta_secs: int = DEFAULT_COMPUTE_KEY_EXPIRATION_DELTA_SECS
     compute_key_min_expiration_delta_req: int = DEFAULT_COMPUTE_KEY_MIN_EXPIRATION_DELTA_REQ
+    keycloak_introspection_url: str = Field(default='', repr=False)
+    keycloak_ca: str = ''
+    keycloak_issuer: str = ''
+    keycloak_audience: str = ''
+    keycloak_client_id: str = ''
+    keycloak_client_secret: str = Field(default='', exclude=True, repr=False)
+    pulsar_host: str = DEFAULT_HOST
+    pulsar_port: int = 0
+    pulsar_client_certificate: str = ''
 
     @property
     def working_dir(self) -> Path:
