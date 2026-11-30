@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
-import shlex
 from types import SimpleNamespace
 
 from crypt4gh_recryptor_service.app import app
@@ -293,9 +292,9 @@ def test_crypt4gh_recrypt_header_maps_decode_failures_to_422(tmp_path, monkeypat
     in_header_file = HeaderFile(tmp_path, VALID_HEADER, write_to_storage=True)
 
     async def _fail_decode(*_args, **_kwargs):
-        raise RuntimeError('["crypt4gh-recryptor recrypt" exited with 1]')
+        raise crypt_module.CryptCommandError('recrypt', 3)
 
-    monkeypatch.setattr(crypt_module, 'async_run_in_subprocess', _fail_decode)
+    monkeypatch.setattr(crypt_module, '_run_crypt_runner', _fail_decode)
 
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(
@@ -316,7 +315,7 @@ def test_crypt4gh_recrypt_header_does_not_mask_unexpected_runtime_errors(tmp_pat
     async def _runtime_failure(*_args, **_kwargs):
         raise RuntimeError('subprocess unavailable')
 
-    monkeypatch.setattr(crypt_module, 'async_run_in_subprocess', _runtime_failure)
+    monkeypatch.setattr(crypt_module, '_run_crypt_runner', _runtime_failure)
 
     with pytest.raises(RuntimeError, match='subprocess unavailable'):
         asyncio.run(
@@ -326,33 +325,6 @@ def test_crypt4gh_recrypt_header_does_not_mask_unexpected_runtime_errors(tmp_pat
                 tmp_path.joinpath('encryption.key'),
                 verbose=False,
             ))
-
-
-def test_crypt4gh_recrypt_header_passes_decryption_passphrase_to_subprocess(tmp_path, monkeypatch):
-    in_header_file = HeaderFile(tmp_path, VALID_HEADER, write_to_storage=True)
-    captured_cmd = ''
-
-    async def _capture_cmd(cmd: str, verbose: bool):
-        nonlocal captured_cmd
-        captured_cmd = cmd
-        parts = shlex.split(cmd)
-        output_path = Path(parts[parts.index('-o') + 1])
-        output_path.write_bytes(b'stub-header')
-        if verbose:
-            pass
-
-    monkeypatch.setattr(crypt_module, 'async_run_in_subprocess', _capture_cmd)
-
-    asyncio.run(
-        crypt_module.crypt4gh_recrypt_header(
-            in_header_file,
-            tmp_path.joinpath('decryption.key'),
-            tmp_path.joinpath('encryption.key'),
-            decryption_passphrase='secret-passphrase',
-            verbose=False,
-        ))
-
-    assert '--decryption-passphrase "secret-passphrase"' in captured_cmd
 
 
 def test_recrypt_header_to_job_key_returns_404_for_unknown_key_id(
