@@ -41,7 +41,7 @@
 
 **Files:** Modify `src/crypt4gh_recryptor_service/{app,compute,config,main,cert}.py` and `tests/test_compute_routes.py`. Add `src/crypt4gh_recryptor_service/compute_auth.py` for the Keycloak boundary and `tests/test_compute_auth.py` for token and listener behavior. Keep request and response models in `src/crypt4gh_recryptor_service/models.py` unchanged unless the user approves a contract change.
 
-**Interfaces:** The public compute app accepts `POST /get_compute_key_info` with `Authorization: Bearer <access token>`. The internal compute app accepts `POST /recrypt_header_to_job_key` and `POST /recrypt_header_to_user_key` only after verified client TLS. Both use the same compute-key files and index. Existing JSON request and response fields, including `crypt4gh_compute_keypair_id`, remain the contract. Tasks 2 and 4 consume these interfaces.
+**Interfaces:** The public compute app accepts `POST /get_compute_key_info` with `Authorization: Bearer <access token>`. The internal compute app accepts `POST /recrypt_header_to_job_key` and `POST /recrypt_header_to_user_key` only after verified client TLS. For the local implementation, pin one authorized Pulsar client certificate; confirm provisioning and rotation with the Ansible owner before deployment. Both use the same compute-key files and index. Existing JSON request and response fields, including `crypt4gh_compute_keypair_id`, remain the contract. Tasks 2 and 4 consume these interfaces.
 
 - [ ] **Write the first end-to-end failing test.** Start both loopback HTTPS listeners with disposable test credentials and one temporary compute state directory. Use a controlled Keycloak HTTP response for an eligible realm user with no extra role and no claim identifying the client registration. Request a compute key on the public listener. Use the returned key ID and a synthetic header with the authorized client certificate on the internal listener. Verify the returned key ID and a header usable by the intended recipient. Use the job-key route first, then add the user-key route. Keep the TLS handshake real; an ASGI-only test cannot prove certificate enforcement.
 - [ ] **Write the denial and configuration tests.** For the key-information route, cover missing, altered, inactive, expired, wrong-issuer, and wrong-audience tokens; an invalid response or a missing required introspection claim; and an unavailable Keycloak. Send a valid key-information payload and assert that each denial leaves the test key store and index unchanged. Cover absent required auth or trust configuration at startup. For TLS, cover no certificate, untrusted and expired certificates, and an unrelated server certificate; none may reach recryption. Send otherwise authorized requests to the wrong listeners and verify that the protected operations are not exposed there. Verify that `GET /info` is available on the user-facing listener but not on the Pulsar listener. Check with synthetic values that authentication and recryption errors do not disclose tokens, confidential client credentials, compute headers, or private keys in responses or logs.
@@ -94,3 +94,27 @@
 - [ ] For each executable slice: show the expected failing behavior, make the smallest change that passes, record the standalone refactor checkpoint, and rerun the relevant tests. Run `uv run --locked pytest` for the final ordinary suite without Docker. Record the result of the separate opt-in Docker-backed browser test from Task 2.
 - [ ] Check spec acceptance coverage: Task 1 covers tests 2, 5 and the listener portion of 6 and 7; Task 2 covers tests 1, 3, 4 and 8; Task 3 covers temporary files in test 7 and passphrase protection in test 10; Task 4 covers tests 6, 7, 9, and the runner portion of test 10 in the supported deployment, plus the separate documentation verification.
 - [ ] Review changed behavior with the user and run the applicable pragmatic-programmer and clean-code checks before marking the feature done. Record the commands, results, manual observations, and any checks that the deployment owners still need to run.
+
+## Task 1 execution note
+
+The missing, untrusted, expired, and server-use client-certificate handshake tests were added after the first listener implementation. Some invalid-token and claim-denial cases were also added after their initial validation code. They were added to check the real TLS and authentication boundaries, but those cases do not have observed-red evidence and are not tests-first evidence. The non-finite-expiry case did fail before its fix. Record these TDD deviations in the handoff. Use distinct red, verified red, green, and refactor cycles for remaining behavior.
+
+The real-listener user-key recryption test was added after that route was exposed on the internal listener. Its first run passed; it has no observed-red evidence and is not tests-first evidence.
+
+Tests for malformed JSON, non-object responses, and missing introspection claims were added after the initial validation implementation. Their first runs passed, so they also have no observed-red evidence. A separate excessive-expiry regression failed with HTTP 500 before its fix.
+
+The malformed-introspection diagnostic test for token and client-secret redaction was added after the initial error handling and passed on its first run; it has no observed-red evidence.
+
+The tests for an unreachable Keycloak and for header/private-key redaction on recryption failure were added after their respective implementations and passed on their first run. They are characterization evidence, not tests-first evidence.
+
+The tests for introspection on every key request and preservation of an existing key store and index after denial were added after their implementations and passed on their first run. They are characterization evidence, not tests-first evidence.
+
+The startup cases for a missing confidential-client secret and a missing Pulsar client CA were added after their validation was implemented and passed on their first run. They are characterization evidence, not tests-first evidence.
+
+The real-listener development-output test for the compute passphrase failed against the earlier command wrapper: a synthetic passphrase appeared in the logged key-generation command. The private-pipe runner brought forward from Task 3 made that test pass; Task 3's remaining diagnostics and temporary-file work are still open.
+
+The runner's nonzero-exit handling was initially written before the controlled-child failure test. It was removed, the new test was observed failing, and the handling was restored. Because the handling had already been implemented, this is not tests-first evidence; record the deviation in the handoff.
+
+The real-TLS test for a second client certificate signed by the configured client CA failed when the listener trusted the CA. The local implementation now pins one authorized client certificate and the test passes. Ansible provisioning and certificate rotation remain to be confirmed before deployment.
+
+The expired pinned-certificate and certificate-bundle rejection tests were added after their initial implementation and passed on their first run. They are characterization evidence, not tests-first evidence.
