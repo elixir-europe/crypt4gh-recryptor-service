@@ -57,6 +57,7 @@ class FakeKeycloak:
     def __init__(self, tls: TlsMaterial) -> None:
         self.calls = 0
         self.raw_payload: bytes | None = None
+        self.claim_overrides: dict[str, object] = {}
         self.server_instance = ThreadingHTTPServer(('127.0.0.1', 0), self._handler())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(tls.server_certificate, tls.server_key)
@@ -96,7 +97,7 @@ class FakeKeycloak:
                     'iss': 'https://realm.test',
                     'aud': ['compute-service'],
                     'exp': int(time.time()) + 300,
-                }).encode()
+                } | keycloak.claim_overrides).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(payload)))
@@ -162,6 +163,16 @@ class ComputeListeners(NamedTuple):
             for path in (self.state / 'compute_keys').rglob('*')
             if path.is_file()
         }
+
+    def seed_existing_key_store(self) -> dict[Path, bytes]:
+        """Write a synthetic compute key and index entry; return the resulting key files."""
+        index = self.state / 'compute_keys' / 'index' / 'ab' / 'cnk:existing.json'
+        index.parent.mkdir(parents=True)
+        index.write_text('{"existing": "index"}')
+        key = self.state / 'compute_keys' / 'existing-user' / 'existing-key.priv'
+        key.parent.mkdir(parents=True)
+        key.write_text('synthetic existing key')
+        return self.compute_key_files()
 
 
 class StartupResult(NamedTuple):
@@ -418,17 +429,40 @@ def test_every_key_request_is_introspected_and_existing_key_is_reused(
 
 def test_invalid_token_does_not_change_existing_key_store_or_index(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture]) -> None:
-    state = compute_listeners.state
-    index = state / 'compute_keys' / 'index' / 'ab' / 'cnk:existing.json'
-    index.parent.mkdir(parents=True)
-    index.write_text('{"existing": "index"}')
-    key = state / 'compute_keys' / 'existing-user' / 'existing-key.priv'
-    key.parent.mkdir(parents=True)
-    key.write_text('synthetic existing key')
-    before = compute_listeners.compute_key_files()
+    before = compute_listeners.seed_existing_key_store()
 
     response = compute_listeners.request_compute_key(
         headers={'Authorization': 'Bearer altered-token'})
+
+    assert response.status_code == 401
+    assert compute_listeners.compute_key_files() == before
+
+
+@pytest.mark.parametrize('claim_overrides',
+                         [
+                             {
+                                 'exp': int(time.time()) - 1
+                             },
+                             {
+                                 'iss': 'https://other-realm.test'
+                             },
+                             {
+                                 'aud': ['other-service']
+                             },
+                             {
+                                 'exp': str(int(time.time()) + 300)
+                             },
+                             {
+                                 'aud': None
+                             },
+                         ])
+def test_denied_claims_do_not_change_existing_key_store_or_index(
+        compute_listeners: Annotated[ComputeListeners, pytest.fixture],
+        claim_overrides: dict[str, object]) -> None:
+    before = compute_listeners.seed_existing_key_store()
+    compute_listeners.keycloak.claim_overrides = claim_overrides
+
+    response = compute_listeners.request_compute_key()
 
     assert response.status_code == 401
     assert compute_listeners.compute_key_files() == before
