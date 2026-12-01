@@ -6,7 +6,8 @@ import time
 from typing import Annotated
 from urllib.parse import quote_plus, urlparse
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import httpx
 
 from crypt4gh_recryptor_service.config import ComputeSettings, get_compute_settings
@@ -43,13 +44,16 @@ def _valid_audience(value: object, expected: str) -> bool:
             expected in value)
 
 
+bearer = HTTPBearer(auto_error=False)
+
+
 async def require_compute_token(
-    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     settings: Annotated[ComputeSettings, Depends(get_compute_settings)],
 ) -> None:
-    scheme, separator, token = request.headers.get('authorization', '').partition(' ')
-    if not separator or scheme.lower() != 'bearer' or not token or ' ' in token:
+    if credentials is None or ' ' in credentials.credentials:
         raise HTTPException(status_code=401, detail='Authentication required')
+    token = credentials.credentials
 
     if not keycloak_is_configured(settings):
         raise HTTPException(status_code=503, detail='Authentication unavailable')
