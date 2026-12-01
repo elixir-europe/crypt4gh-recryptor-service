@@ -1,13 +1,15 @@
-"""Serve the public and the Pulsar compute listeners from one process."""
+"""Serve the public and the internal (Pulsar) compute listeners from one process."""
 
 import asyncio
 import ssl
-from typing import Annotated, Literal
+from typing import Annotated, Callable, Literal
 
+from crypt4gh_recryptor_service.app import create_app
 from crypt4gh_recryptor_service.cert import PinnedClientCertificate
-from crypt4gh_recryptor_service.compute import create_internal_app, create_public_app
-from crypt4gh_recryptor_service.compute_auth import KeycloakConfig
+from crypt4gh_recryptor_service.compute import internal_router, public_router
+from crypt4gh_recryptor_service.compute_auth import keycloak_lifespan, KeycloakConfig
 from crypt4gh_recryptor_service.config import ComputeSettings
+from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field, FilePath, model_validator, StringConstraints
 import uvicorn
 
@@ -35,17 +37,30 @@ class ComputeListenersConfig(BaseModel):
         return self
 
 
-def _trust_pinned_certificate_only(_config: uvicorn.Config, default_factory) -> ssl.SSLContext:
+def _trust_pinned_certificate_only(_config: uvicorn.Config,
+                                   default_factory: Callable[[], ssl.SSLContext]) -> ssl.SSLContext:
     context = default_factory()
     # Accept the pinned leaf certificate itself as trust anchor, not its issuing CA.
     context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     return context
 
 
+def _public_app(keycloak: KeycloakConfig) -> FastAPI:
+    app = create_app(lifespan=keycloak_lifespan(keycloak))
+    app.include_router(public_router)
+    return app
+
+
+def _internal_app() -> FastAPI:
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.include_router(internal_router)
+    return app
+
+
 def _public_server(config: ComputeListenersConfig, keycloak: KeycloakConfig) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
-            create_public_app(keycloak),
+            _public_app(keycloak),
             host=config.host,
             port=config.port,
             ssl_certfile=config.certfile_path,
@@ -53,10 +68,10 @@ def _public_server(config: ComputeListenersConfig, keycloak: KeycloakConfig) -> 
         ))
 
 
-def _pulsar_server(config: ComputeListenersConfig) -> uvicorn.Server:
+def _internal_server(config: ComputeListenersConfig) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
-            create_internal_app(),
+            _internal_app(),
             host=config.pulsar_host,
             port=config.pulsar_port,
             ssl_certfile=config.certfile_path,
@@ -71,7 +86,7 @@ def create_servers(settings: ComputeSettings) -> list[uvicorn.Server]:
     """Build the public and the Pulsar servers; raises ValidationError for invalid settings."""
     config = ComputeListenersConfig.model_validate(settings)
     keycloak = KeycloakConfig.model_validate(settings)
-    return [_public_server(config, keycloak), _pulsar_server(config)]
+    return [_public_server(config, keycloak), _internal_server(config)]
 
 
 async def serve_until_either_stops(servers: list[uvicorn.Server]) -> None:

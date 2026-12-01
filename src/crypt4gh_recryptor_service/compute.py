@@ -1,10 +1,8 @@
 import asyncio
 from typing import Annotated
 
-from crypt4gh_recryptor_service.app import common_info, create_app
-from crypt4gh_recryptor_service.compute_auth import (keycloak_lifespan,
-                                                     KeycloakConfig,
-                                                     require_compute_token)
+from crypt4gh_recryptor_service.app import common_info
+from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service.config import ComputeSettings, get_compute_settings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh_recrypt_header
 from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
@@ -18,7 +16,7 @@ from crypt4gh_recryptor_service.storage import (ComputeKeypairFiles,
                                                 HashedStrFile,
                                                 header_file_from_payload,
                                                 timestamp_is_expired_or_near_expiry)
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 _compute_key_lock = asyncio.Lock()
 public_router = APIRouter()
@@ -132,15 +130,3 @@ async def recrypt_header_to_user_key(
         compute_keypair_id=compute_keypair.key_id,  # type: ignore
         compute_keypair_expiration_date=compute_keypair.expiration_date,  # type: ignore
     )
-
-
-def create_public_app(keycloak: KeycloakConfig) -> FastAPI:
-    app = create_app(lifespan=keycloak_lifespan(keycloak))
-    app.include_router(public_router)
-    return app
-
-
-def create_internal_app() -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    app.include_router(internal_router)
-    return app
