@@ -5,6 +5,7 @@ from crypt4gh_recryptor_service.config import Settings, VERSION
 from fastapi import FastAPI
 import httpx
 from starlette.middleware.cors import CORSMiddleware
+from starlette.types import Lifespan
 import truststore
 
 
@@ -19,7 +20,7 @@ async def lifespan(app: FastAPI):
         # The Client closes on shutdown
 
 
-def create_app(lifespan) -> FastAPI:
+def create_app(lifespan: Lifespan[FastAPI]) -> FastAPI:
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,

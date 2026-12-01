@@ -10,9 +10,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+Identity = tuple[rsa.RSAPrivateKey, x509.Certificate]
+
 
 class CertificateAuthority:
-    def __init__(self):
+    def __init__(self) -> None:
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'test CA')])
         now = datetime.now(timezone.utc)
@@ -37,13 +39,13 @@ class CertificateAuthority:
                                         decipher_only=False),
                                     critical=True).sign(self.key, hashes.SHA256()))
 
-    def issue_server(self):
+    def issue_server(self) -> Identity:
         return self._issue('localhost', ExtendedKeyUsageOID.SERVER_AUTH)
 
-    def issue_client(self, name, *, expired=False):
+    def issue_client(self, name: str, *, expired: bool = False) -> Identity:
         return self._issue(name, ExtendedKeyUsageOID.CLIENT_AUTH, expired=expired)
 
-    def _issue(self, name, usage, *, expired=False):
+    def _issue(self, name: str, usage: x509.ObjectIdentifier, *, expired: bool = False) -> Identity:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         now = datetime.now(timezone.utc)
         valid_from = now - (timedelta(days=2) if expired else timedelta(minutes=1))
@@ -66,7 +68,8 @@ class CertificateAuthority:
         return key, certificate
 
 
-def write_identity(directory, name, key, cert):
+def write_identity(directory: Path, name: str, key: rsa.RSAPrivateKey,
+                   cert: x509.Certificate) -> tuple[Path, Path]:
     cert_path = directory / f'{name}.pem'
     key_path = directory / f'{name}-key.pem'
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))

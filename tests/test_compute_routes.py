@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Annotated, Any, Iterator, NamedTuple
 
 import crypt4gh_recryptor_service.compute as compute_module
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
@@ -17,6 +18,7 @@ from crypt4gh_recryptor_service.storage import ComputeKeyPairIndexFile, HeaderFi
 from crypt4gh_recryptor_service.util import ensure_dirs
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 
 VALID_HEADER = base64.b64encode(b'header-bytes').decode('ascii')
@@ -85,8 +87,20 @@ def fake_recrypt_header(monkeypatch):
     monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', _fake_recrypt, raising=False)
 
 
+class ComputeClients(NamedTuple):
+    public: TestClient
+    internal: TestClient
+
+    def post(self, path: str, **kwargs: Any) -> httpx.Response:
+        client = self.public if path == '/get_compute_key_info' else self.internal
+        return client.post(path, **kwargs)
+
+
 @pytest.fixture
-def configured_client(tmp_path, monkeypatch):
+def configured_client(
+    tmp_path: Annotated[Path, pytest.fixture],
+    monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
+) -> Iterator[tuple[ComputeClients, ComputeSettings]]:
     monkeypatch.chdir(tmp_path)
     setup_files(ServerMode.COMPUTE)
     settings = ComputeSettings()
@@ -101,15 +115,6 @@ def configured_client(tmp_path, monkeypatch):
     # Authentication and TLS are exercised in test_compute_auth and
     # test_compute_listeners; these tests isolate the existing route behavior.
     public_app.dependency_overrides[require_compute_token] = lambda: None
-
-    class ComputeClients:
-        def __init__(self, public, internal):
-            self.public = public
-            self.internal = internal
-
-        def post(self, path, **kwargs):
-            client = self.public if path == '/get_compute_key_info' else self.internal
-            return client.post(path, **kwargs)
 
     with TestClient(public_app) as public, TestClient(internal_app) as internal:
         yield ComputeClients(public, internal), settings

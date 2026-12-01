@@ -6,6 +6,7 @@ import ssl
 from typing import Annotated, AsyncIterator
 from urllib.parse import quote_plus
 
+from crypt4gh_recryptor_service.util import str_as_list
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import httpx
@@ -21,6 +22,7 @@ from pydantic import (AfterValidator,
                       StringConstraints,
                       UrlConstraints,
                       ValidationError)
+from starlette.types import Lifespan
 
 INTROSPECTION_TIMEOUT_SECS = 5
 
@@ -55,17 +57,13 @@ class KeycloakConfig(BaseModel):
         return ssl.create_default_context(cafile=str(self.ca) if self.ca else None)
 
 
-def _as_list(audience: object) -> object:
-    return [audience] if isinstance(audience, str) else audience
-
-
 class IntrospectionClaims(BaseModel):
     """The introspection response claims that decide whether a token is accepted."""
     model_config = ConfigDict(strict=True, extra='ignore', hide_input_in_errors=True)
 
     active: bool
     iss: str
-    aud: Annotated[list[str], BeforeValidator(_as_list)]
+    aud: Annotated[list[str], BeforeValidator(str_as_list)]
     exp: Annotated[AwareDatetime, Field(strict=False)]
 
     def valid_for(self, config: KeycloakConfig) -> bool:
@@ -116,7 +114,7 @@ class KeycloakIntrospector:
         return claims
 
 
-def keycloak_lifespan(config: KeycloakConfig):
+def keycloak_lifespan(config: KeycloakConfig) -> Lifespan[FastAPI]:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[dict]:
         async with KeycloakIntrospector.connect(config) as introspector:

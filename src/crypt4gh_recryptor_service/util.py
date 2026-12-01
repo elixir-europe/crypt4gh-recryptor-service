@@ -36,6 +36,11 @@ async def async_run_in_subprocess(cmd: str, verbose: bool = False, capture_outpu
         return stdout.decode()
 
 
+def str_as_list(value: object) -> object:
+    """Wrap a single string in a list; return other values unchanged."""
+    return [value] if isinstance(value, str) else value
+
+
 def ensure_dirs(dir_path: Path):
     if not dir_path.exists():
         dir_path.mkdir(mode=0o700, parents=True)
