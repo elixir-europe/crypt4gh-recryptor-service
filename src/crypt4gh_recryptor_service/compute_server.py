@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from crypt4gh_recryptor_service.cert import PinnedClientCertificate
 from crypt4gh_recryptor_service.compute import create_internal_app, create_public_app
 from crypt4gh_recryptor_service.compute_auth import KeycloakConfig
+from crypt4gh_recryptor_service.config import ComputeSettings
 from pydantic import BaseModel, ConfigDict, Field, FilePath, model_validator, StringConstraints
 import uvicorn
 
@@ -66,14 +67,16 @@ def _pulsar_server(config: ComputeListenersConfig) -> uvicorn.Server:
         ))
 
 
-async def _serve_until_either_stops(servers: list[uvicorn.Server]) -> None:
+def create_servers(settings: ComputeSettings) -> list[uvicorn.Server]:
+    """Build the public and the Pulsar servers; raises ValidationError for invalid settings."""
+    config = ComputeListenersConfig.model_validate(settings)
+    keycloak = KeycloakConfig.model_validate(settings)
+    return [_public_server(config, keycloak), _pulsar_server(config)]
+
+
+async def serve_until_either_stops(servers: list[uvicorn.Server]) -> None:
     tasks = [asyncio.create_task(server.serve()) for server in servers]
     await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for server in servers:
         server.should_exit = True
     await asyncio.gather(*tasks)
-
-
-def serve(config: ComputeListenersConfig, keycloak: KeycloakConfig) -> None:
-    asyncio.run(
-        _serve_until_either_stops([_public_server(config, keycloak), _pulsar_server(config)]))
