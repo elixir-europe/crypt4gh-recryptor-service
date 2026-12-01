@@ -7,24 +7,39 @@ from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 
-def validate_pulsar_client_certificate(path: str):
-    """Require a single non-CA client certificate as the TLS trust anchor."""
-    try:
-        pem = Path(path).read_bytes()
+class PinnedClientCertificate:
+    """A single client certificate used as the Pulsar TLS trust anchor."""
+
+    def __init__(self, path: str):
+        self.path = Path(path)
+
+    def validate(self) -> None:
+        try:
+            certificate = self._read_certificate()
+            self._check_usage(certificate)
+            self._check_tls_support()
+        except (OSError, ValueError, x509.ExtensionNotFound):
+            raise ValueError('Required compute authentication configuration is missing') from None
+
+    def _read_certificate(self) -> x509.Certificate:
+        pem = self.path.read_bytes()
         if not re.fullmatch(rb'\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+'
                             rb'-----END CERTIFICATE-----\s*', pem):
             raise ValueError
-        certificate = x509.load_pem_x509_certificate(pem)
+        return x509.load_pem_x509_certificate(pem)
+
+    @staticmethod
+    def _check_usage(certificate: x509.Certificate) -> None:
         constraints = certificate.extensions.get_extension_for_class(x509.BasicConstraints).value
         usages = certificate.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
         if constraints.ca or ExtendedKeyUsageOID.CLIENT_AUTH not in usages:
             raise ValueError
+
+    def _check_tls_support(self) -> None:
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        context.load_verify_locations(cafile=path)
+        context.load_verify_locations(cafile=str(self.path))
         if not hasattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN'):
             raise ValueError
-    except (OSError, ValueError, x509.ExtensionNotFound):
-        raise ValueError('Required compute authentication configuration is missing') from None
 
 
 def generate_uvicorn_ssl_cert_options(settings):

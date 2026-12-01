@@ -5,8 +5,8 @@ import sys
 import time
 from typing import cast
 
-from crypt4gh_recryptor_service.cert import (generate_uvicorn_ssl_cert_options, setup_ssl_cert,
-                                             validate_pulsar_client_certificate)
+from crypt4gh_recryptor_service.cert import (generate_uvicorn_ssl_cert_options,
+                                             PinnedClientCertificate, setup_ssl_cert)
 from crypt4gh_recryptor_service.compute_auth import keycloak_is_configured, keycloak_tls_context
 from crypt4gh_recryptor_service.config import (ComputeSettings, get_settings, ServerMode,
                                                setup_files, UserSettings)
@@ -28,7 +28,7 @@ def _run_compute_listeners(settings: ComputeSettings):
         raise ValueError('Required compute authentication configuration is missing')
 
     # Validate the pinned client certificate before either listener starts.
-    validate_pulsar_client_certificate(settings.pulsar_client_certificate)
+    PinnedClientCertificate(settings.pulsar_client_certificate).validate()
     keycloak_tls_context(settings)
     common = [sys.executable, '-m', 'uvicorn', '--app-dir', str(Path(__file__).parent),
               '--ssl-certfile', str(settings.certfile_path),
