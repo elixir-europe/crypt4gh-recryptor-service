@@ -1,50 +1,76 @@
 """Keycloak token validation for the compute-key boundary."""
 
-import math
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import ssl
-import time
-from typing import Annotated
-from urllib.parse import quote_plus, urlparse
+from typing import Annotated, AsyncIterator
+from urllib.parse import quote_plus
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import httpx
-from pydantic import (BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt, StrictStr,
+from pydantic import (AfterValidator,
+                      AwareDatetime,
+                      BaseModel,
+                      BeforeValidator,
+                      ConfigDict,
+                      Field,
+                      FilePath,
+                      HttpUrl,
+                      SecretStr,
+                      StringConstraints,
+                      UrlConstraints,
                       ValidationError)
 
-from crypt4gh_recryptor_service.config import ComputeSettings, get_compute_settings
+INTROSPECTION_TIMEOUT_SECS = 5
+
+NonEmptyStr = Annotated[str, StringConstraints(min_length=1)]
 
 
-def keycloak_is_configured(settings: ComputeSettings) -> bool:
-    try:
-        endpoint = urlparse(settings.keycloak_introspection_url)
-        return bool(endpoint.scheme == 'https' and endpoint.hostname and
-                    endpoint.username is None and endpoint.password is None and
-                    all((settings.keycloak_issuer, settings.keycloak_audience,
-                         settings.keycloak_client_id, settings.keycloak_client_secret)))
-    except ValueError:
-        return False
+def _without_credentials(url: HttpUrl) -> HttpUrl:
+    if url.username is not None or url.password is not None:
+        raise ValueError('URL must not contain credentials')
+    return url
 
 
-def keycloak_tls_context(settings: ComputeSettings) -> ssl.SSLContext:
-    return ssl.create_default_context(cafile=settings.keycloak_ca or None)
+HttpsUrlWithoutCredentials = Annotated[HttpUrl,
+                                       UrlConstraints(allowed_schemes=['https']),
+                                       AfterValidator(_without_credentials)]
+OptionalFilePath = Annotated[FilePath | None, BeforeValidator(lambda path: path or None)]
+
+
+class KeycloakConfig(BaseModel):
+    """Validated settings for checking access tokens through Keycloak introspection."""
+    model_config = ConfigDict(frozen=True, from_attributes=True, hide_input_in_errors=True)
+
+    introspection_url: HttpsUrlWithoutCredentials = Field(
+        validation_alias='keycloak_introspection_url')
+    ca: OptionalFilePath = Field(default=None, validation_alias='keycloak_ca')
+    issuer: NonEmptyStr = Field(validation_alias='keycloak_issuer')
+    audience: NonEmptyStr = Field(validation_alias='keycloak_audience')
+    client_id: NonEmptyStr = Field(validation_alias='keycloak_client_id')
+    client_secret: SecretStr = Field(min_length=1, validation_alias='keycloak_client_secret')
+
+    def tls_context(self) -> ssl.SSLContext:
+        return ssl.create_default_context(cafile=str(self.ca) if self.ca else None)
+
+
+def _as_list(audience: object) -> object:
+    return [audience] if isinstance(audience, str) else audience
 
 
 class IntrospectionClaims(BaseModel):
-    model_config = ConfigDict(strict=True, extra='ignore', allow_inf_nan=False)
+    """The introspection response claims that decide whether a token is accepted."""
+    model_config = ConfigDict(strict=True, extra='ignore', hide_input_in_errors=True)
 
-    active: StrictBool
-    iss: StrictStr
-    aud: StrictStr | list[StrictStr]
-    exp: StrictInt | StrictFloat
+    active: bool
+    iss: str
+    aud: Annotated[list[str], BeforeValidator(_as_list)]
+    exp: Annotated[AwareDatetime, Field(strict=False)]
 
-    def valid_for(self, issuer: str, audience: str) -> bool:
-        try:
-            unexpired = math.isfinite(self.exp) and self.exp > time.time()
-        except OverflowError:
-            return False
-        intended = self.aud == audience if isinstance(self.aud, str) else audience in self.aud
-        return self.active and self.iss == issuer and unexpired and intended
+    def valid_for(self, config: KeycloakConfig) -> bool:
+        return (self.active and self.iss == config.issuer and config.audience in self.aud and
+                self.exp > datetime.now(timezone.utc))
 
 
 class InvalidAccessToken(Exception):
@@ -56,47 +82,61 @@ class KeycloakUnavailable(Exception):
 
 
 class KeycloakIntrospector:
-    def __init__(self, settings: ComputeSettings):
-        self.settings = settings
+    """Checks access tokens with the Keycloak token introspection endpoint."""
+    def __init__(self, config: KeycloakConfig, client: httpx.AsyncClient):
+        self._config = config
+        self._client = client
+        # OAuth 2.0 requires form-encoding client credentials before Basic authentication.
+        self._auth = httpx.BasicAuth(
+            quote_plus(config.client_id), quote_plus(config.client_secret.get_secret_value()))
 
-    async def require_valid_token(self, token: str) -> None:
-        settings = self.settings
-        if not keycloak_is_configured(settings):
-            raise KeycloakUnavailable
+    @classmethod
+    @asynccontextmanager
+    async def connect(cls, config: KeycloakConfig) -> AsyncIterator['KeycloakIntrospector']:
+        async with httpx.AsyncClient(
+                verify=config.tls_context(), timeout=INTROSPECTION_TIMEOUT_SECS,
+                trust_env=False) as client:
+            yield cls(config, client)
 
+    async def introspect(self, token: str) -> IntrospectionClaims:
         try:
-            tls = keycloak_tls_context(settings)
-            async with httpx.AsyncClient(verify=tls, timeout=5, trust_env=False) as client:
-                response = await client.post(
-                    settings.keycloak_introspection_url,
-                    data={'token': token},
-                    auth=httpx.BasicAuth(quote_plus(settings.keycloak_client_id),
-                                         quote_plus(settings.keycloak_client_secret)),
-                )
-                response.raise_for_status()
-                payload = response.json()
-        except (OSError, ValueError, httpx.HTTPError):
+            response = await self._client.post(
+                str(self._config.introspection_url), data={'token': token}, auth=self._auth)
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError):
             raise KeycloakUnavailable from None
 
         try:
             claims = IntrospectionClaims.model_validate(payload)
         except ValidationError:
             raise InvalidAccessToken from None
-        if not claims.valid_for(settings.keycloak_issuer, settings.keycloak_audience):
+        if not claims.valid_for(self._config):
             raise InvalidAccessToken
+        return claims
+
+
+def keycloak_lifespan(config: KeycloakConfig):
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[dict]:
+        async with KeycloakIntrospector.connect(config) as introspector:
+            yield {'keycloak_introspector': introspector}
+
+    return lifespan
 
 
 bearer = HTTPBearer(auto_error=False)
 
 
 async def require_compute_token(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-    settings: Annotated[ComputeSettings, Depends(get_compute_settings)],
-) -> None:
+) -> IntrospectionClaims:
     if credentials is None or ' ' in credentials.credentials:
         raise HTTPException(status_code=401, detail='Authentication required')
+    introspector: KeycloakIntrospector = request.state.keycloak_introspector
     try:
-        await KeycloakIntrospector(settings).require_valid_token(credentials.credentials)
+        return await introspector.introspect(credentials.credentials)
     except InvalidAccessToken:
         raise HTTPException(status_code=401, detail='Invalid access token') from None
     except KeycloakUnavailable:

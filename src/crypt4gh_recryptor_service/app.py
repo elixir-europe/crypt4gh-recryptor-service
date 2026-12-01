@@ -19,16 +19,20 @@ async def lifespan(app: FastAPI):
         # The Client closes on shutdown
 
 
-app = FastAPI(lifespan=lifespan)
+def create_app(lifespan) -> FastAPI:
+    app = FastAPI(lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=['*'],
+        allow_credentials=True,
+        allow_methods=['POST', 'GET'],
+        allow_headers=['*'],
+        max_age=3600,
+    )
+    return app
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=['*'],
-    allow_credentials=True,
-    allow_methods=['POST', 'GET'],
-    allow_headers=['*'],
-    max_age=3600,
-)
+
+app = create_app(lifespan)
 
 
 def common_info(settings: Settings) -> dict:
