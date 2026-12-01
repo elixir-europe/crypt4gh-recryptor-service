@@ -1,45 +1,33 @@
 from pathlib import Path
-import re
-import ssl
+from typing import Annotated
 
 from crypt4gh_recryptor_service.util import run_in_subprocess
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
+from pydantic import AfterValidator, FilePath
 
 
-class PinnedClientCertificate:
-    """A single client certificate used as the Pulsar TLS trust anchor."""
+def _extension(certificate: x509.Certificate, extension_type: type[x509.ExtensionType]):
+    try:
+        return certificate.extensions.get_extension_for_class(extension_type).value
+    except x509.ExtensionNotFound:
+        raise ValueError(f'Certificate lacks the {extension_type.__name__} extension') from None
 
-    def __init__(self, path: str):
-        self.path = Path(path)
 
-    def validate(self) -> None:
-        try:
-            certificate = self._read_certificate()
-            self._check_usage(certificate)
-            self._check_tls_support()
-        except (OSError, ValueError, x509.ExtensionNotFound):
-            raise ValueError('Required compute authentication configuration is missing') from None
+def _check_pinned_client_certificate(path: Path) -> Path:
+    certificates = x509.load_pem_x509_certificates(path.read_bytes())
+    if len(certificates) != 1:
+        raise ValueError('File must contain exactly one certificate')
+    certificate = certificates[0]
+    if _extension(certificate, x509.BasicConstraints).ca:
+        raise ValueError('Certificate must not be a CA certificate')
+    if ExtendedKeyUsageOID.CLIENT_AUTH not in _extension(certificate, x509.ExtendedKeyUsage):
+        raise ValueError('Certificate must allow TLS client authentication')
+    return path
 
-    def _read_certificate(self) -> x509.Certificate:
-        pem = self.path.read_bytes()
-        if not re.fullmatch(rb'\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+'
-                            rb'-----END CERTIFICATE-----\s*', pem):
-            raise ValueError
-        return x509.load_pem_x509_certificate(pem)
 
-    @staticmethod
-    def _check_usage(certificate: x509.Certificate) -> None:
-        constraints = certificate.extensions.get_extension_for_class(x509.BasicConstraints).value
-        usages = certificate.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
-        if constraints.ca or ExtendedKeyUsageOID.CLIENT_AUTH not in usages:
-            raise ValueError
-
-    def _check_tls_support(self) -> None:
-        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        context.load_verify_locations(cafile=str(self.path))
-        if not hasattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN'):
-            raise ValueError
+# A single leaf certificate used as the Pulsar TLS trust anchor.
+PinnedClientCertificate = Annotated[FilePath, AfterValidator(_check_pinned_client_certificate)]
 
 
 def generate_uvicorn_ssl_cert_options(settings):
