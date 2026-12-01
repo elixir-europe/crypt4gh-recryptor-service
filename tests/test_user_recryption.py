@@ -5,13 +5,10 @@ call that fetches the compute key info. Key loading and recryption stay real.
 """
 
 import asyncio
-import base64
-import io
 import os
 from pathlib import Path
 from typing import Annotated, Iterator
 
-from crypt4gh import header
 import crypt4gh.keys
 from crypt4gh_recryptor_service import user
 from crypt4gh_recryptor_service.config import get_user_settings, UserSettings
@@ -22,13 +19,9 @@ from fastapi.testclient import TestClient
 from nacl.public import PrivateKey
 import pytest
 
+from crypt4gh_test_data import header_for, public_key_pem, session_keys
+
 CONFIGURED_PASSPHRASE = 'non-secret-user-key-passphrase'
-
-
-def _public_key_pem(key: PrivateKey) -> str:
-    return ('-----BEGIN CRYPT4GH PUBLIC KEY-----\n'
-            + base64.b64encode(bytes(key.public_key)).decode()
-            + '\n-----END CRYPT4GH PUBLIC KEY-----\n')
 
 
 @pytest.fixture
@@ -56,7 +49,7 @@ def client(settings: Annotated[UserSettings, pytest.fixture],
     async def fetch_from_fake_compute(_request: Request,
                                       _settings: UserSettings) -> ComputeKeyInfoResponse:
         return ComputeKeyInfoResponse(
-            compute_public_key=_public_key_pem(compute_key),
+            compute_public_key=public_key_pem(compute_key),
             compute_keypair_id='cnk:test',
             compute_keypair_expiration_date='2099-01-01T00:00:00Z',
         )
@@ -68,20 +61,6 @@ def client(settings: Annotated[UserSettings, pytest.fixture],
             yield test_client
     finally:
         user.app.dependency_overrides.pop(get_user_settings)
-
-
-def _header_for(recipient_public_key_path: Path, session_key: bytes) -> str:
-    sender = PrivateKey.generate()
-    recipient = crypt4gh.keys.get_public_key(recipient_public_key_path)
-    packet = header.make_packet_data_enc(0, session_key)
-    encrypted = header.serialize(header.encrypt(packet, [(0, bytes(sender), recipient)]))
-    return base64.b64encode(encrypted).decode()
-
-
-def _session_keys(recrypted_header: str, recipient: PrivateKey) -> list[bytes]:
-    keys, _ = header.deconstruct(io.BytesIO(base64.b64decode(recrypted_header)),
-                                 [(0, bytes(recipient), None)])
-    return keys
 
 
 @pytest.mark.parametrize(
@@ -102,9 +81,10 @@ def test_user_key_opens_for_recryption(settings: Annotated[UserSettings, pytest.
                                   'test'))
     session_key = os.urandom(32)
 
+    user_public_key = crypt4gh.keys.get_public_key(settings.user_public_key_path)
+
     response = client.post(
-        '/recrypt_header',
-        json={'crypt4gh_header': _header_for(settings.user_public_key_path, session_key)})
+        '/recrypt_header', json={'crypt4gh_header': header_for(user_public_key, session_key)})
 
     assert response.status_code == 200, response.text
-    assert _session_keys(response.json()['crypt4gh_header'], compute_key) == [session_key]
+    assert session_keys(response.json()['crypt4gh_header'], compute_key) == [session_key]

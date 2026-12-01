@@ -4,6 +4,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from local_services import cors_preflight
+
 GALAXY_ORIGIN = 'https://galaxy.example.org'
 OTHER_ORIGIN = 'https://not-galaxy.example.org'
 
@@ -20,14 +22,7 @@ def _client(allowed_origins) -> TestClient:
 
 
 def _preflight(client: TestClient, origin: str, request_headers: str = 'content-type'):
-    return client.options(
-        '/recrypt_header',
-        headers={
-            'Origin': origin,
-            'Access-Control-Request-Method': 'POST',
-            'Access-Control-Request-Headers': request_headers,
-        },
-    )
+    return cors_preflight(client, '/recrypt_header', origin, request_headers)
 
 
 def test_browser_access_is_disabled_by_default(tmp_path, monkeypatch):
