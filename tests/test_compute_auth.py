@@ -165,10 +165,25 @@ def test_claims_reject_tokens_not_valid_for_this_service(keycloak_config: Annota
                              {
                                  'exp': 10**400
                              },
+                             {
+                                 'exp': str(int(time.time()) + 300)
+                             },
+                             {
+                                 'exp': '2999-01-01T00:00:00Z'
+                             },
                          ])
 def test_claims_reject_malformed_values(overrides: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         IntrospectionClaims.model_validate(_claims(**overrides))
+
+
+@pytest.mark.parametrize('exp', [time.time() + 300, 10**11])
+def test_claims_accept_expiry_in_numeric_seconds(keycloak_config: Annotated[KeycloakConfig,
+                                                                            pytest.fixture],
+                                                 exp: float) -> None:
+    claims = IntrospectionClaims.model_validate(_claims(exp=exp))
+
+    assert claims.valid_for(keycloak_config)
 
 
 @pytest.mark.parametrize('payload',
