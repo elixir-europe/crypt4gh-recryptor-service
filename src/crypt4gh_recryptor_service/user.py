@@ -35,6 +35,7 @@ async def recrypt_header(params: UserRecryptParams,
         in_header_file,
         settings.user_private_key_path,
         compute_public_key_file.path,
+        decryption_passphrase=settings.private_key_passphrase,
         verbose=settings.dev_mode)
 
     return UserRecryptResponse(
