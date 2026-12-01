@@ -4,8 +4,6 @@ from typing import cast
 
 from crypt4gh_recryptor_service import compute_server
 from crypt4gh_recryptor_service.cert import generate_uvicorn_ssl_cert_options, setup_ssl_cert
-from crypt4gh_recryptor_service.compute_auth import KeycloakConfig
-from crypt4gh_recryptor_service.compute_server import ComputeListenersConfig
 from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                get_settings,
                                                ServerMode,
@@ -21,12 +19,11 @@ app = typer.Typer()
 
 def _serve_compute(settings: ComputeSettings):
     try:
-        listeners = ComputeListenersConfig.model_validate(settings)
-        keycloak = KeycloakConfig.model_validate(settings)
+        servers = compute_server.create_servers(settings)
     except ValidationError as error:
         typer.echo(f'Invalid compute configuration: {error}', err=True)
         raise typer.Exit(code=1) from None
-    compute_server.serve(listeners, keycloak)
+    asyncio.run(compute_server.serve_until_either_stops(servers))
 
 
 def _setup_and_run(server_mode: ServerMode):
