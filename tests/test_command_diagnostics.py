@@ -1,20 +1,19 @@
 """Check the real Crypt4GH subprocess boundary with non-secret markers."""
 
 import asyncio
-import base64
-import io
 import os
 from pathlib import Path
 import sys
 import traceback
 from typing import Annotated, Any
 
-from crypt4gh import header
 import crypt4gh.keys
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh_recrypt_header
 from crypt4gh_recryptor_service.storage import HeaderFile
 from nacl.public import PrivateKey
 import pytest
+
+from crypt4gh_test_data import header_for, public_key_pem, session_keys
 
 MARKER = 'non-secret-passphrase-marker'
 
@@ -77,15 +76,11 @@ def test_recryption_keeps_passphrase_private_and_produces_usable_header(
 
     recipient = PrivateKey.generate()
     recipient_path = tmp_path / 'recipient.pub'
-    recipient_path.write_text('-----BEGIN CRYPT4GH PUBLIC KEY-----\n'
-                              + base64.b64encode(bytes(recipient.public_key)).decode()
-                              + '\n-----END CRYPT4GH PUBLIC KEY-----\n')
-    sender = PrivateKey.generate()
+    recipient_path.write_text(public_key_pem(recipient))
     session_key = os.urandom(32)
-    packet = header.make_packet_data_enc(0, session_key)
     compute_public = crypt4gh.keys.get_public_key(public_path)
-    encrypted = header.serialize(header.encrypt(packet, [(0, bytes(sender), compute_public)]))
-    input_header = HeaderFile(tmp_path, base64.b64encode(encrypted).decode(), write_to_storage=True)
+    input_header = HeaderFile(
+        tmp_path, header_for(compute_public, session_key), write_to_storage=True)
 
     output_header = asyncio.run(
         crypt4gh_recrypt_header(
@@ -93,9 +88,7 @@ def test_recryption_keeps_passphrase_private_and_produces_usable_header(
 
     captured = capsys.readouterr()
     _assert_private_exec(observed, captured.out + captured.err)
-    keys, _ = header.deconstruct(io.BytesIO(base64.b64decode(output_header.content)),
-                                 [(0, bytes(recipient), None)])
-    assert keys == [session_key]
+    assert session_keys(output_header.content, recipient) == [session_key]
     assert all(
         MARKER.encode() not in path.read_bytes() for path in tmp_path.rglob('*') if path.is_file())
 

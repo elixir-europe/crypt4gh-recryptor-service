@@ -7,36 +7,38 @@ launch the real `compute` command. Token, claim and configuration rules are
 unit-tested in test_compute_auth and test_compute_server.
 """
 
-import asyncio
 import base64
-from contextlib import contextmanager, suppress
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import io
+from contextlib import suppress
+from http.client import HTTPMessage
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import socket
-import ssl
 import subprocess
 import sys
-import threading
 import time
-from typing import Annotated, Iterator, NamedTuple
+from typing import Annotated, cast, Iterator, NamedTuple
 from urllib.parse import parse_qs, quote_plus
 
-from crypt4gh import header
 from crypt4gh_recryptor_service import compute_server
-from crypt4gh_recryptor_service.config import (ComputeSettings,
-                                               get_compute_settings,
-                                               ServerMode,
-                                               setup_files)
+from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
 import httpx
 from nacl.public import PrivateKey
 import pytest
-import uvicorn
 
+from crypt4gh_test_data import header_for, public_key_from_pem, public_key_pem, session_keys
+from local_services import (bound_to_process_streams,
+                            captured_output,
+                            cors_preflight,
+                            free_port,
+                            HttpsTestServer,
+                            serving_in_thread,
+                            tls_client)
+from service_settings import (as_environment,
+                              environment_without_settings,
+                              loaded_settings,
+                              write_service_state)
 from tls_certificates import (CertificateAuthority,
                               TlsMaterial,
                               trusted_certificate_pem,
@@ -52,62 +54,31 @@ CLIENT_SECRET = 'non-secret-test-client-secret'
 PASSPHRASE = 'non-secret-test-passphrase'
 
 
-class FakeKeycloak:
+class FakeKeycloak(HttpsTestServer):
     """Local HTTPS introspection server that accepts only ACCESS_TOKEN."""
     def __init__(self, tls: TlsMaterial) -> None:
+        super().__init__(tls)
         self.calls = 0
         self.raw_payload: bytes | None = None
         self.claim_overrides: dict[str, object] = {}
-        self.server_instance = ThreadingHTTPServer(('127.0.0.1', 0), self._handler())
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(tls.server_certificate, tls.server_key)
-        self.server_instance.socket = context.wrap_socket(
-            self.server_instance.socket, server_side=True)
-        self.thread = threading.Thread(target=self.server_instance.serve_forever, daemon=True)
 
     @property
     def url(self) -> str:
-        return f'https://127.0.0.1:{self.server_instance.server_port}/introspect'
+        return f'{self.base_url}/introspect'
 
-    def start(self) -> None:
-        self.thread.start()
-
-    def close(self) -> None:
-        self.server_instance.shutdown()
-        self.server_instance.server_close()
-        self.thread.join(timeout=5)
-
-    def _handler(self) -> type[BaseHTTPRequestHandler]:
-        keycloak = self
-
-        class IntrospectionHandler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                form = parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
-                keycloak.calls += 1
-                encoded = f'{quote_plus(CLIENT_ID)}:{quote_plus(CLIENT_SECRET)}'
-                expected_basic = base64.b64encode(encoded.encode()).decode()
-                if (self.path != '/introspect' or
-                        self.headers.get('Authorization') != f'Basic {expected_basic}'):
-                    self.send_response(401)
-                    self.send_header('Content-Length', '0')
-                    self.end_headers()
-                    return
-                payload = keycloak.raw_payload or json.dumps({
-                    'active': form.get('token') == [ACCESS_TOKEN],
-                    'iss': 'https://realm.test',
-                    'aud': ['compute-service'],
-                    'exp': int(time.time()) + 300,
-                } | keycloak.claim_overrides).encode()
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json')
-                self.send_header('Content-Length', str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-            def log_message(self, format: str, *args: object) -> None:
-                pass
-
-        return IntrospectionHandler
+    def handle_post(self, path: str, headers: HTTPMessage, body: bytes) -> tuple[int, bytes]:
+        form = parse_qs(body.decode())
+        self.calls += 1
+        encoded = f'{quote_plus(CLIENT_ID)}:{quote_plus(CLIENT_SECRET)}'
+        expected_basic = base64.b64encode(encoded.encode()).decode()
+        if path != '/introspect' or headers.get('Authorization') != f'Basic {expected_basic}':
+            return 401, b''
+        return 200, self.raw_payload or json.dumps({
+            'active': form.get('token') == [ACCESS_TOKEN],
+            'iss': 'https://realm.test',
+            'aud': ['compute-service'],
+            'exp': int(time.time()) + 300,
+        } | self.claim_overrides).encode()
 
 
 class Ports(NamedTuple):
@@ -131,15 +102,14 @@ class ComputeListeners(NamedTuple):
         return f'https://127.0.0.1:{self.ports.pulsar}'
 
     def public_client(self) -> httpx.Client:
-        tls = ssl.create_default_context(cafile=str(self.tls.ca))
-        return httpx.Client(verify=tls, trust_env=False, timeout=10)
+        return tls_client(self.tls)
 
     def pulsar_client(self,
                       certificate: Path | None = None,
                       key: Path | None = None) -> httpx.Client:
-        tls = ssl.create_default_context(cafile=str(self.tls.ca))
-        tls.load_cert_chain(certificate or self.tls.client_certificate, key or self.tls.client_key)
-        return httpx.Client(verify=tls, trust_env=False, timeout=10)
+        return tls_client(self.tls,
+                          certificate or self.tls.client_certificate,
+                          key or self.tls.client_key)
 
     def request_compute_key(self,
                             user_key: PrivateKey | None = None,
@@ -149,13 +119,10 @@ class ComputeListeners(NamedTuple):
             return client.post(
                 f'{self.public_url}/get_compute_key_info',
                 headers=headers,
-                json={'crypt4gh_user_public_key': _public_key_pem(user_key)})
+                json={'crypt4gh_user_public_key': public_key_pem(user_key)})
 
     def output(self) -> str:
-        captured = self.capfd.readouterr()
-        output = captured.out + captured.err
-        assert '--- Logging error ---' not in output
-        return output
+        return captured_output(self.capfd)
 
     def compute_key_files(self) -> dict[Path, bytes]:
         return {
@@ -180,41 +147,17 @@ class StartupResult(NamedTuple):
     error_output: str
 
 
-def _free_port(*excluded: int) -> int:
-    while True:
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            port = sock.getsockname()[1]
-        if port not in excluded:
-            return port
-
-
-def _public_key_pem(key: PrivateKey) -> str:
-    encoded = base64.b64encode(bytes(key.public_key)).decode('ascii')
-    return f'-----BEGIN CRYPT4GH PUBLIC KEY-----\n{encoded}\n-----END CRYPT4GH PUBLIC KEY-----\n'
-
-
 def _header_for_compute_key(key_info: dict[str, str], sender_key: PrivateKey,
                             session_key: bytes) -> str:
-    compute_public = base64.b64decode(''.join(
-        key_info['crypt4gh_compute_public_key'].splitlines()[1:-1]))
-    packet = header.make_packet_data_enc(0, session_key)
-    encrypted = header.encrypt(packet, [(0, bytes(sender_key), compute_public)])
-    return base64.b64encode(header.serialize(encrypted)).decode()
-
-
-def _session_keys(response: httpx.Response, recipient_key: PrivateKey) -> list[bytes]:
-    result_header = io.BytesIO(base64.b64decode(response.json()['crypt4gh_header']))
-    keys, _ = header.deconstruct(result_header, [(0, bytes(recipient_key), None)])
-    return keys
+    compute_public = public_key_from_pem(key_info['crypt4gh_compute_public_key'])
+    return header_for(compute_public, session_key, sender=sender_key)
 
 
 def _start_compute_command(working_dir: Path, settings_env: dict[str, str],
                            output: int) -> subprocess.Popen[bytes]:
-    env = {key: value for key, value in os.environ.items() if not key.startswith('C4GH_RECRYPTOR_')}
     return subprocess.Popen([sys.executable, '-c', COMPUTE_LAUNCHER, 'compute'],
                             cwd=working_dir,
-                            env=env | settings_env,
+                            env=environment_without_settings() | settings_env,
                             stdout=output,
                             stderr=output,
                             start_new_session=True)
@@ -237,43 +180,17 @@ def _run_compute_until_exit(working_dir: Path, settings_env: dict[str, str]) -> 
         _stop(process)
 
 
-@contextmanager
-def _serving_in_thread(servers: list[uvicorn.Server]) -> Iterator[None]:
-    thread = threading.Thread(
-        target=asyncio.run, args=(compute_server.serve_until_either_stops(servers),))
-    thread.start()
-    try:
-        deadline = time.monotonic() + 10
-        while not all(server.started for server in servers):
-            if not thread.is_alive() or time.monotonic() > deadline:
-                pytest.fail('compute listeners did not start')
-            time.sleep(0.01)
-        yield
-    finally:
-        for server in servers:
-            server.should_exit = True
-        thread.join(timeout=10)
-
-
 @pytest.fixture
 def ports() -> Ports:
-    public = _free_port()
-    return Ports(public, _free_port(public))
+    public = free_port()
+    return Ports(public, free_port(public))
 
 
 @pytest.fixture
 def compute_state(tmp_path: Annotated[Path, pytest.fixture],
                   tls: Annotated[TlsMaterial, pytest.fixture],
                   ports: Annotated[Ports, pytest.fixture]) -> Path:
-    state = tmp_path / 'c4gh_recryptor_compute'
-    cert_dir = state / 'certs'
-    cert_dir.mkdir(parents=True)
-    shutil.copy(tls.server_certificate, cert_dir / 'server.pem')
-    shutil.copy(tls.server_key, cert_dir / 'server-key.pem')
-    (state / 'c4gh_config.yml').write_text(
-        f'host: 127.0.0.1\nport: {ports.public}\nssl_certfile: server.pem\n'
-        'ssl_keyfile: server-key.pem\n')
-    return state
+    return write_service_state(tmp_path, ServerMode.COMPUTE, tls, {'port': ports.public})
 
 
 @pytest.fixture
@@ -308,12 +225,13 @@ def pinned_certificate(tls: Annotated[TlsMaterial, pytest.fixture],
 
 
 @pytest.fixture
-def settings_env(tls: Annotated[TlsMaterial, pytest.fixture],
-                 ports: Annotated[Ports, pytest.fixture],
-                 fake_keycloak: Annotated[FakeKeycloak, pytest.fixture],
-                 pinned_certificate: Annotated[Path, pytest.fixture],
-                 settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
-    settings = {
+def settings_values(
+        tls: Annotated[TlsMaterial, pytest.fixture],
+        ports: Annotated[Ports, pytest.fixture],
+        fake_keycloak: Annotated[FakeKeycloak, pytest.fixture],
+        pinned_certificate: Annotated[Path, pytest.fixture],
+        settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
+    return {
         'private_key_passphrase': PASSPHRASE,
         'dev_mode': 'false',
         'pulsar_host': '127.0.0.1',
@@ -326,7 +244,11 @@ def settings_env(tls: Annotated[TlsMaterial, pytest.fixture],
         'keycloak_client_id': CLIENT_ID,
         'keycloak_client_secret': CLIENT_SECRET,
     } | settings_overrides
-    return {f'C4GH_RECRYPTOR_{key.upper()}': value for key, value in settings.items()}
+
+
+@pytest.fixture
+def settings_env(settings_values: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
+    return as_environment(settings_values)
 
 
 @pytest.fixture
@@ -334,16 +256,9 @@ def compute_settings(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         compute_state: Annotated[Path, pytest.fixture],
-        settings_env: Annotated[dict[str, str], pytest.fixture]) -> Iterator[ComputeSettings]:
-    for name in [name for name in os.environ if name.startswith('C4GH_RECRYPTOR_')]:
-        monkeypatch.delenv(name)
-    for name, value in settings_env.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.chdir(tmp_path)
-    get_compute_settings.cache_clear()
-    setup_files(ServerMode.COMPUTE)
-    yield get_compute_settings()
-    get_compute_settings.cache_clear()
+        settings_values: Annotated[dict[str, str], pytest.fixture]) -> Iterator[ComputeSettings]:
+    with loaded_settings(tmp_path, ServerMode.COMPUTE, monkeypatch, settings_values) as settings:
+        yield cast(ComputeSettings, settings)
 
 
 @pytest.fixture
@@ -355,13 +270,13 @@ def compute_listeners(
         fake_keycloak: Annotated[FakeKeycloak, pytest.fixture],
         compute_state: Annotated[Path, pytest.fixture],
         compute_settings: Annotated[ComputeSettings, pytest.fixture]) -> Iterator[ComputeListeners]:
-    with monkeypatch.context() as streams:
-        # pytest swaps sys.stdout/sys.stderr between test phases; bind uvicorn's log handlers
-        # to the process streams, which capfd captures at file-descriptor level.
-        streams.setattr(sys, 'stdout', sys.__stdout__)
-        streams.setattr(sys, 'stderr', sys.__stderr__)
+    with bound_to_process_streams(monkeypatch):
         servers = compute_server.create_servers(compute_settings)
-    with _serving_in_thread(servers):
+    with serving_in_thread(
+            compute_server.serve_until_either_stops(servers),
+            servers,
+            ready=lambda: all(server.started for server in servers),
+            description='compute listeners'):
         yield ComputeListeners(ports, tls, fake_keycloak, compute_state, capfd)
 
 
@@ -380,11 +295,11 @@ def test_token_key_request_and_certified_recryption_share_state(
             json={
                 'crypt4gh_header': _header_for_compute_key(info, user_key, session_key),
                 'crypt4gh_compute_keypair_id': info['crypt4gh_compute_keypair_id'],
-                'crypt4gh_job_public_key': _public_key_pem(job_key)
+                'crypt4gh_job_public_key': public_key_pem(job_key)
             })
     assert response.status_code == 200
     assert response.json()['crypt4gh_compute_keypair_id'] == info['crypt4gh_compute_keypair_id']
-    assert _session_keys(response, job_key) == [session_key]
+    assert session_keys(response.json()['crypt4gh_header'], job_key) == [session_key]
 
 
 def test_certified_recryption_returns_header_usable_by_user(
@@ -404,7 +319,7 @@ def test_certified_recryption_returns_header_usable_by_user(
 
     assert response.status_code == 200
     assert response.json()['crypt4gh_compute_keypair_id'] == info['crypt4gh_compute_keypair_id']
-    assert _session_keys(response, user_key) == [session_key]
+    assert session_keys(response.json()['crypt4gh_header'], user_key) == [session_key]
 
 
 def test_missing_token_cannot_create_compute_key(
@@ -494,13 +409,10 @@ def test_listener_boundaries_require_client_tls_and_isolate_routes(
 def test_public_listener_does_not_allow_cross_origin_browser_access(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture]) -> None:
     with compute_listeners.public_client() as client:
-        response = client.options(
-            f'{compute_listeners.public_url}/get_compute_key_info',
-            headers={
-                'Origin': 'https://galaxy.example.org',
-                'Access-Control-Request-Method': 'POST',
-                'Access-Control-Request-Headers': 'authorization,content-type',
-            })
+        response = cors_preflight(client,
+                                  f'{compute_listeners.public_url}/get_compute_key_info',
+                                  'https://galaxy.example.org',
+                                  'authorization,content-type')
 
     assert 'access-control-allow-origin' not in response.headers
 
@@ -632,9 +544,8 @@ def test_command_serves_until_terminated(
         ports: Annotated[Ports, pytest.fixture],
         settings_env: Annotated[dict[str, str], pytest.fixture]) -> None:
     process = _start_compute_command(tmp_path, settings_env, subprocess.DEVNULL)
-    tls_context = ssl.create_default_context(cafile=str(tls.ca))
     try:
-        with httpx.Client(verify=tls_context, trust_env=False, timeout=1) as client:
+        with tls_client(tls, timeout=1) as client:
             for _ in range(100):
                 with suppress(httpx.TransportError):
                     if client.get(f'https://127.0.0.1:{ports.public}/info').status_code == 200:
