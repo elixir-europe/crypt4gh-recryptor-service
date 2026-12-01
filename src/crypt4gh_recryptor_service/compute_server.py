@@ -1,6 +1,7 @@
 """Serve the public and the internal (Pulsar) compute listeners from one process."""
 
 import asyncio
+from functools import partial
 import ssl
 from typing import Annotated, Callable, Literal
 
@@ -9,6 +10,8 @@ from crypt4gh_recryptor_service.cert import PinnedClientCertificate
 from crypt4gh_recryptor_service.compute import internal_router, public_router
 from crypt4gh_recryptor_service.compute_auth import keycloak_lifespan, KeycloakConfig
 from crypt4gh_recryptor_service.config import ComputeSettings
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field, FilePath, model_validator, StringConstraints
 import uvicorn
@@ -37,9 +40,11 @@ class ComputeListenersConfig(BaseModel):
         return self
 
 
-def _trust_pinned_certificate_only(_config: uvicorn.Config,
+def _trust_pinned_certificate_only(certificate: x509.Certificate,
+                                   _config: uvicorn.Config,
                                    default_factory: Callable[[], ssl.SSLContext]) -> ssl.SSLContext:
     context = default_factory()
+    context.load_verify_locations(cadata=certificate.public_bytes(serialization.Encoding.DER))
     # Accept the pinned leaf certificate itself as trust anchor, not its issuing CA.
     context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     return context
@@ -77,8 +82,8 @@ def _internal_server(config: ComputeListenersConfig) -> uvicorn.Server:
             ssl_certfile=config.certfile_path,
             ssl_keyfile=config.keyfile_path,
             ssl_cert_reqs=ssl.CERT_REQUIRED,
-            ssl_ca_certs=str(config.pulsar_client_certificate),
-            ssl_context_factory=_trust_pinned_certificate_only,
+            ssl_context_factory=partial(_trust_pinned_certificate_only,
+                                        config.pulsar_client_certificate),
         ))
 
 

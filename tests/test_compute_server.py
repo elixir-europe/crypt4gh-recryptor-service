@@ -43,7 +43,8 @@ def test_valid_settings_are_accepted(
         listener_settings: Annotated[ListenerSettings, pytest.fixture]) -> None:
     config = _validate(listener_settings)
 
-    assert config.pulsar_client_certificate == tls.client_certificate
+    assert config.pulsar_client_certificate.public_bytes(
+        serialization.Encoding.PEM) == tls.client_certificate.read_bytes()
 
 
 @pytest.mark.parametrize('setting, value',

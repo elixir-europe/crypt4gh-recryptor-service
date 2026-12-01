@@ -5,9 +5,10 @@ from crypt4gh_recryptor_service.config import Settings
 from crypt4gh_recryptor_service.util import run_in_subprocess
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
-from pydantic import AfterValidator, FilePath
+from pydantic import FilePath, PlainValidator, TypeAdapter
 
 _Extension = TypeVar('_Extension', bound=x509.ExtensionType)
+_file_path = TypeAdapter(FilePath)
 
 
 def _extension(certificate: x509.Certificate, extension_type: type[_Extension]) -> _Extension:
@@ -17,8 +18,9 @@ def _extension(certificate: x509.Certificate, extension_type: type[_Extension]) 
         raise ValueError(f'Certificate lacks the {extension_type.__name__} extension') from None
 
 
-def _check_pinned_client_certificate(path: Path) -> Path:
-    certificates = x509.load_pem_x509_certificates(path.read_bytes())
+def _load_pinned_client_certificate(path: object) -> x509.Certificate:
+    pem = _file_path.validate_python(path).read_bytes()
+    certificates = x509.load_pem_x509_certificates(pem)
     if len(certificates) != 1:
         raise ValueError('File must contain exactly one certificate')
     certificate = certificates[0]
@@ -26,11 +28,13 @@ def _check_pinned_client_certificate(path: Path) -> Path:
         raise ValueError('Certificate must not be a CA certificate')
     if ExtendedKeyUsageOID.CLIENT_AUTH not in _extension(certificate, x509.ExtendedKeyUsage):
         raise ValueError('Certificate must allow TLS client authentication')
-    return path
+    return certificate
 
 
-# A single leaf certificate used as the Pulsar TLS trust anchor.
-PinnedClientCertificate = Annotated[FilePath, AfterValidator(_check_pinned_client_certificate)]
+# The single leaf certificate, loaded from a file path, used as the Pulsar TLS trust anchor.
+# Keep the loaded certificate: TLS must trust it alone, not other material in the same file.
+PinnedClientCertificate = Annotated[x509.Certificate,
+                                    PlainValidator(_load_pinned_client_certificate)]
 
 
 def generate_uvicorn_ssl_cert_options(settings: Settings) -> str:

@@ -37,7 +37,10 @@ from nacl.public import PrivateKey
 import pytest
 import uvicorn
 
-from tls_certificates import CertificateAuthority, TlsMaterial, write_identity
+from tls_certificates import (CertificateAuthority,
+                              TlsMaterial,
+                              trusted_certificate_pem,
+                              write_identity)
 
 COMPUTE_LAUNCHER = ('from crypt4gh_recryptor_service import cert; '
                     'cert.setup_ssl_cert = lambda settings: None; '
@@ -277,16 +280,34 @@ def settings_overrides() -> dict[str, str]:
 
 
 @pytest.fixture
+def ca_beside_pinned_certificate() -> bool:
+    """Parametrize to append the issuing CA, as OpenSSL trust material, to the pinned file."""
+    return False
+
+
+@pytest.fixture
+def pinned_certificate(tls: Annotated[TlsMaterial, pytest.fixture],
+                       ca_beside_pinned_certificate: Annotated[bool, pytest.fixture]) -> Path:
+    if not ca_beside_pinned_certificate:
+        return tls.client_certificate
+    path = tls.directory / 'client-and-trusted-ca.pem'
+    path.write_bytes(tls.client_certificate.read_bytes()
+                     + trusted_certificate_pem(tls.authority.certificate))
+    return path
+
+
+@pytest.fixture
 def settings_env(tls: Annotated[TlsMaterial, pytest.fixture],
                  ports: Annotated[Ports, pytest.fixture],
                  fake_keycloak: Annotated[FakeKeycloak, pytest.fixture],
+                 pinned_certificate: Annotated[Path, pytest.fixture],
                  settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
     settings = {
         'private_key_passphrase': PASSPHRASE,
         'dev_mode': 'false',
         'pulsar_host': '127.0.0.1',
         'pulsar_port': str(ports.pulsar),
-        'pulsar_client_certificate': str(tls.client_certificate),
+        'pulsar_client_certificate': str(pinned_certificate),
         'keycloak_introspection_url': fake_keycloak.url,
         'keycloak_ca': str(tls.ca),
         'keycloak_issuer': 'https://realm.test',
@@ -458,6 +479,20 @@ def test_expired_pinned_certificate_cannot_reach_internal_listener(
     with compute_listeners.pulsar_client() as client:
         with pytest.raises(httpx.TransportError):
             client.post(f'{compute_listeners.pulsar_url}/recrypt_header_to_job_key')
+
+
+@pytest.mark.parametrize('ca_beside_pinned_certificate', [True])
+def test_trust_material_beside_pinned_certificate_admits_only_the_pinned_client(
+        compute_listeners: Annotated[ComputeListeners, pytest.fixture]) -> None:
+    tls = compute_listeners.tls
+    other_client = write_identity(tls.directory, 'same-ca', *tls.authority.issue_client('same-ca'))
+    endpoint = f'{compute_listeners.pulsar_url}/recrypt_header_to_job_key'
+
+    with compute_listeners.pulsar_client(*other_client) as client:
+        with pytest.raises(httpx.TransportError):
+            client.post(endpoint)
+    with compute_listeners.pulsar_client() as client:
+        assert client.post(endpoint).status_code == 422
 
 
 def test_recryption_failure_does_not_disclose_header_or_private_key(
