@@ -1,8 +1,8 @@
 """Keycloak token validation for the compute-key boundary."""
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 import ssl
+import time
 from typing import Annotated, AsyncIterator
 from urllib.parse import quote_plus
 
@@ -11,7 +11,6 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import httpx
 from pydantic import (AfterValidator,
-                      AwareDatetime,
                       BaseModel,
                       BeforeValidator,
                       ConfigDict,
@@ -64,11 +63,11 @@ class IntrospectionClaims(BaseModel):
     active: bool
     iss: str
     aud: Annotated[list[str], BeforeValidator(str_as_list)]
-    exp: Annotated[AwareDatetime, Field(strict=False)]
+    exp: Annotated[float, Field(allow_inf_nan=False)]  # seconds since the Unix epoch
 
     def valid_for(self, config: KeycloakConfig) -> bool:
         return (self.active and self.iss == config.issuer and config.audience in self.aud and
-                self.exp > datetime.now(timezone.utc))
+                self.exp > time.time())
 
 
 class InvalidAccessToken(Exception):
