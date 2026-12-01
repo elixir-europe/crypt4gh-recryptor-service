@@ -1,13 +1,16 @@
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, TypeVar
 
+from crypt4gh_recryptor_service.config import Settings
 from crypt4gh_recryptor_service.util import run_in_subprocess
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 from pydantic import AfterValidator, FilePath
 
+_Extension = TypeVar('_Extension', bound=x509.ExtensionType)
 
-def _extension(certificate: x509.Certificate, extension_type: type[x509.ExtensionType]):
+
+def _extension(certificate: x509.Certificate, extension_type: type[_Extension]) -> _Extension:
     try:
         return certificate.extensions.get_extension_for_class(extension_type).value
     except x509.ExtensionNotFound:
@@ -30,7 +33,7 @@ def _check_pinned_client_certificate(path: Path) -> Path:
 PinnedClientCertificate = Annotated[FilePath, AfterValidator(_check_pinned_client_certificate)]
 
 
-def generate_uvicorn_ssl_cert_options(settings):
+def generate_uvicorn_ssl_cert_options(settings: Settings) -> str:
     if settings.use_https:
         return f'--ssl-certfile {settings.certfile_path} ' \
                f'--ssl-keyfile {settings.keyfile_path} '
@@ -38,7 +41,7 @@ def generate_uvicorn_ssl_cert_options(settings):
         return ''
 
 
-def setup_ssl_cert(settings):
+def setup_ssl_cert(settings: Settings) -> tuple[Path, Path]:
     run_in_subprocess('mkcert -install', verbose=True)
     certfile_path = settings.certfile_path
     keyfile_path = settings.keyfile_path

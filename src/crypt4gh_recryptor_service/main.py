@@ -17,7 +17,7 @@ import typer
 app = typer.Typer()
 
 
-def _serve_compute(settings: ComputeSettings):
+def _serve_compute(settings: ComputeSettings) -> None:
     try:
         servers = compute_server.create_servers(settings)
     except ValidationError as error:
@@ -26,7 +26,7 @@ def _serve_compute(settings: ComputeSettings):
     asyncio.run(compute_server.serve_until_either_stops(servers))
 
 
-def _setup_and_run(server_mode: ServerMode):
+def _setup_and_run(server_mode: ServerMode) -> None:
     setup_files(server_mode)
     settings = get_settings(server_mode)
 
@@ -65,13 +65,13 @@ def _setup_and_run(server_mode: ServerMode):
 
 
 @app.command()
-def user():
+def user() -> None:
     """Runs crypt4gh-recryptor-service in user mode"""
     _setup_and_run(ServerMode.USER)
 
 
 @app.command()
-def compute():
+def compute() -> None:
     """Runs crypt4gh-recryptor-service in compute mode"""
     _setup_and_run(ServerMode.COMPUTE)
 

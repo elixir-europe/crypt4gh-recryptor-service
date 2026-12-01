@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import ssl
+from typing import AsyncIterator
 
 from crypt4gh_recryptor_service.config import Settings, VERSION
 from fastapi import FastAPI
@@ -10,7 +11,7 @@ import truststore
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, httpx.AsyncClient]]:
     # Use the truststore of the local OS
     ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 

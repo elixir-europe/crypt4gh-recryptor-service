@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Annotated, Any, Iterator, NamedTuple
+from typing import Annotated, Any, Iterator, NamedTuple, NoReturn
 
 import crypt4gh_recryptor_service.compute as compute_module
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
@@ -43,7 +43,7 @@ def _create_expired_keypair(settings: ComputeSettings, user_public_key: str, key
     key_dir.joinpath(f'{key_id}.priv').write_text('expired-private-key')
 
 
-def _issue_compute_key(client: TestClient, user_public_key: str) -> dict:
+def _issue_compute_key(client: 'ComputeClients', user_public_key: str) -> dict:
     response = client.post(
         '/get_compute_key_info',
         json={'crypt4gh_user_public_key': user_public_key},
@@ -53,7 +53,7 @@ def _issue_compute_key(client: TestClient, user_public_key: str) -> dict:
 
 
 @pytest.fixture(autouse=True)
-def fake_generate_keypair(monkeypatch):
+def fake_generate_keypair(monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     async def _fake_generate_keypair(
         private_key_path: Path,
         public_key_path: Path,
@@ -70,14 +70,14 @@ def fake_generate_keypair(monkeypatch):
 
 
 @pytest.fixture
-def fake_recrypt_header(monkeypatch):
+def fake_recrypt_header(monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     async def _fake_recrypt(
-        _in_header_file,
-        _decryption_key_path,
-        _encryption_key_path,
+        _in_header_file: HeaderFile,
+        _decryption_key_path: Path,
+        _encryption_key_path: Path,
         verbose: bool,
         decryption_passphrase: str | None = None,
-    ):
+    ) -> SimpleNamespace:
         if decryption_passphrase:
             pass
         if verbose:
@@ -121,19 +121,19 @@ def configured_client(
 
 
 @pytest.fixture
-def user_public_key():
+def user_public_key() -> str:
     return '-----BEGIN CRYPT4GH PUBLIC KEY-----\nuser-key\n-----END CRYPT4GH PUBLIC KEY-----'
 
 
 @pytest.fixture
-def job_public_key():
+def job_public_key() -> str:
     return '-----BEGIN CRYPT4GH PUBLIC KEY-----\njob-key\n-----END CRYPT4GH PUBLIC KEY-----'
 
 
 def test_get_compute_key_info_reuses_keypair_and_persists_hashed_user_key(
-    configured_client,
-    user_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    user_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, settings = configured_client
 
     first = _issue_compute_key(client, user_public_key)
@@ -148,7 +148,9 @@ def test_get_compute_key_info_reuses_keypair_and_persists_hashed_user_key(
     assert settings.compute_keys_dir.joinpath(user_hash).exists()
 
 
-def test_get_compute_key_info_persists_key_id_index(configured_client, user_public_key):
+def test_get_compute_key_info_persists_key_id_index(
+        configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+        user_public_key: Annotated[str, pytest.fixture]) -> None:
     client, settings = configured_client
 
     key_info = _issue_compute_key(client, user_public_key)
@@ -164,9 +166,9 @@ def test_get_compute_key_info_persists_key_id_index(configured_client, user_publ
 
 
 def test_get_compute_key_info_returns_timezone_aware_expiration(
-    configured_client,
-    user_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    user_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, _settings = configured_client
 
     key_info = _issue_compute_key(client, user_public_key)
@@ -177,10 +179,10 @@ def test_get_compute_key_info_returns_timezone_aware_expiration(
 
 
 def test_recrypt_header_to_user_key_backfills_key_id_index(
-    configured_client,
-    fake_recrypt_header,
-    user_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    fake_recrypt_header: Annotated[None, pytest.fixture],
+    user_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, settings = configured_client
     key_info = _issue_compute_key(client, user_public_key)
     key_id = key_info['crypt4gh_compute_keypair_id']
@@ -202,7 +204,9 @@ def test_recrypt_header_to_user_key_backfills_key_id_index(
     assert index_path.exists()
 
 
-def test_recrypt_header_to_user_key_deletes_stale_index_entry(configured_client):
+def test_recrypt_header_to_user_key_deletes_stale_index_entry(
+        configured_client: Annotated[tuple[ComputeClients, ComputeSettings],
+                                     pytest.fixture]) -> None:
     client, settings = configured_client
     key_id = 'cnk:stale'
     index_path = _compute_key_index_path(settings, key_id)
@@ -226,7 +230,9 @@ def test_recrypt_header_to_user_key_deletes_stale_index_entry(configured_client)
     assert not index_path.exists()
 
 
-def test_recrypt_header_to_user_key_rejects_path_traversal_key_id(configured_client):
+def test_recrypt_header_to_user_key_rejects_path_traversal_key_id(
+        configured_client: Annotated[tuple[ComputeClients, ComputeSettings],
+                                     pytest.fixture]) -> None:
     client, settings = configured_client
     key_id = 'cnk:../../escape'
     victim_file = settings.compute_keys_dir.joinpath('escape.json')
@@ -247,7 +253,9 @@ def test_recrypt_header_to_user_key_rejects_path_traversal_key_id(configured_cli
     assert victim_file.exists()
 
 
-def test_delete_index_entry_ignores_invalid_key_id_path_traversal(configured_client):
+def test_delete_index_entry_ignores_invalid_key_id_path_traversal(
+        configured_client: Annotated[tuple[ComputeClients, ComputeSettings],
+                                     pytest.fixture]) -> None:
     _client, settings = configured_client
     victim_file = settings.compute_keys_dir.joinpath('escape.json')
     victim_file.write_text('{}')
@@ -258,11 +266,11 @@ def test_delete_index_entry_ignores_invalid_key_id_path_traversal(configured_cli
 
 
 def test_recrypt_header_to_job_key_returns_expected_contract(
-    configured_client,
-    fake_recrypt_header,
-    user_public_key,
-    job_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    fake_recrypt_header: Annotated[None, pytest.fixture],
+    user_public_key: Annotated[str, pytest.fixture],
+    job_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, _settings = configured_client
     key_info = _issue_compute_key(client, user_public_key)
 
@@ -285,15 +293,15 @@ def test_recrypt_header_to_job_key_returns_expected_contract(
 
 
 def test_recrypt_header_to_job_key_returns_500_when_recrypt_runtime_fails(
-    configured_client,
-    monkeypatch,
-    user_public_key,
-    job_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
+    user_public_key: Annotated[str, pytest.fixture],
+    job_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, _settings = configured_client
     key_info = _issue_compute_key(client, user_public_key)
 
-    async def _boom(*_args, **_kwargs):
+    async def _boom(*_args: Any, **_kwargs: Any) -> NoReturn:
         raise RuntimeError('boom')
 
     monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', _boom)
@@ -309,10 +317,12 @@ def test_recrypt_header_to_job_key_returns_500_when_recrypt_runtime_fails(
         )
 
 
-def test_crypt4gh_recrypt_header_maps_decode_failures_to_422(tmp_path, monkeypatch):
+def test_crypt4gh_recrypt_header_maps_decode_failures_to_422(
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     in_header_file = HeaderFile(tmp_path, VALID_HEADER, write_to_storage=True)
 
-    async def _fail_decode(*_args, **_kwargs):
+    async def _fail_decode(*_args: Any, **_kwargs: Any) -> NoReturn:
         raise crypt_module.CryptCommandError('recrypt', 3)
 
     monkeypatch.setattr(crypt_module, '_run_crypt_runner', _fail_decode)
@@ -330,10 +340,12 @@ def test_crypt4gh_recrypt_header_maps_decode_failures_to_422(tmp_path, monkeypat
     assert excinfo.value.detail == 'Malformed or undecryptable crypt4gh_header'
 
 
-def test_crypt4gh_recrypt_header_does_not_mask_unexpected_runtime_errors(tmp_path, monkeypatch):
+def test_crypt4gh_recrypt_header_does_not_mask_unexpected_runtime_errors(
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     in_header_file = HeaderFile(tmp_path, VALID_HEADER, write_to_storage=True)
 
-    async def _runtime_failure(*_args, **_kwargs):
+    async def _runtime_failure(*_args: Any, **_kwargs: Any) -> NoReturn:
         raise RuntimeError('subprocess unavailable')
 
     monkeypatch.setattr(crypt_module, '_run_crypt_runner', _runtime_failure)
@@ -349,9 +361,9 @@ def test_crypt4gh_recrypt_header_does_not_mask_unexpected_runtime_errors(tmp_pat
 
 
 def test_recrypt_header_to_job_key_returns_404_for_unknown_key_id(
-    configured_client,
-    job_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    job_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, _settings = configured_client
 
     response = client.post(
@@ -368,10 +380,10 @@ def test_recrypt_header_to_job_key_returns_404_for_unknown_key_id(
 
 
 def test_recrypt_header_to_job_key_returns_410_for_expired_key_id(
-    configured_client,
-    user_public_key,
-    job_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    user_public_key: Annotated[str, pytest.fixture],
+    job_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, settings = configured_client
     key_id = 'cnk:expired'
     _create_expired_keypair(settings, user_public_key, key_id)
@@ -390,11 +402,11 @@ def test_recrypt_header_to_job_key_returns_410_for_expired_key_id(
 
 
 def test_recrypt_header_to_job_key_returns_422_for_malformed_header(
-    configured_client,
-    fake_recrypt_header,
-    user_public_key,
-    job_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    fake_recrypt_header: Annotated[None, pytest.fixture],
+    user_public_key: Annotated[str, pytest.fixture],
+    job_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, _settings = configured_client
     key_info = _issue_compute_key(client, user_public_key)
 
@@ -412,10 +424,10 @@ def test_recrypt_header_to_job_key_returns_422_for_malformed_header(
 
 
 def test_recrypt_header_to_user_key_returns_expected_contract(
-    configured_client,
-    fake_recrypt_header,
-    user_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    fake_recrypt_header: Annotated[None, pytest.fixture],
+    user_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, _settings = configured_client
     key_info = _issue_compute_key(client, user_public_key)
 
@@ -435,7 +447,9 @@ def test_recrypt_header_to_user_key_returns_expected_contract(
         'crypt4gh_compute_keypair_expiration_date']
 
 
-def test_recrypt_header_to_user_key_returns_404_for_unknown_key_id(configured_client):
+def test_recrypt_header_to_user_key_returns_404_for_unknown_key_id(
+        configured_client: Annotated[tuple[ComputeClients, ComputeSettings],
+                                     pytest.fixture]) -> None:
     client, _settings = configured_client
 
     response = client.post(
@@ -451,9 +465,9 @@ def test_recrypt_header_to_user_key_returns_404_for_unknown_key_id(configured_cl
 
 
 def test_recrypt_header_to_user_key_returns_410_for_expired_key_id(
-    configured_client,
-    user_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    user_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, settings = configured_client
     key_id = 'cnk:expired'
     _create_expired_keypair(settings, user_public_key, key_id)
@@ -471,10 +485,10 @@ def test_recrypt_header_to_user_key_returns_410_for_expired_key_id(
 
 
 def test_recrypt_header_to_user_key_returns_422_for_malformed_header(
-    configured_client,
-    fake_recrypt_header,
-    user_public_key,
-):
+    configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+    fake_recrypt_header: Annotated[None, pytest.fixture],
+    user_public_key: Annotated[str, pytest.fixture],
+) -> None:
     client, _settings = configured_client
     key_info = _issue_compute_key(client, user_public_key)
 

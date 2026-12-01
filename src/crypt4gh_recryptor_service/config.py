@@ -74,18 +74,18 @@ class Settings(BaseSettings):
     private_key_comment: str = DEFAULT_PRIVATE_KEY_COMMENT
     dev_mode: bool = False
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._environ_vars = dict(self._pending_environ_vars)
         self._overridden_by_environ_vars = {}
         self._override_by_environ_vars()
 
-    def _override_by_environ_vars(self):
+    def _override_by_environ_vars(self) -> None:
         for key, val in self._environ_vars.items():
             self._overridden_by_environ_vars[key] = getattr(self, key)
             setattr(self, key, val)
 
-    def update_environ_vars(self, environ_vars: dict[str, Any]):
+    def update_environ_vars(self, environ_vars: dict[str, Any]) -> None:
         self._environ_vars.update(environ_vars)
 
     def model_dump(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -98,12 +98,13 @@ class Settings(BaseSettings):
     @classmethod
     def settings_customise_sources(
         cls,
-        settings_cls,
+        settings_cls: type[BaseSettings],
         init_settings: PydanticBaseSettingsSource,
         env_settings: PydanticBaseSettingsSource,
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[C4ghSettingsSourceCallable, ...]:
+        assert issubclass(settings_cls, Settings)
         yml_settings = get_yml_config_settings_callable(settings_cls)
         store_env_settings = get_store_env_settings_callable(
             env_settings,
@@ -255,7 +256,7 @@ def _get_yml_config_file_path(working_dir: Path) -> Path:
     return Path(working_dir, DEFAULT_YML_CONFIG_FILENAME)
 
 
-def setup_files(server_mode: ServerMode):
+def setup_files(server_mode: ServerMode) -> None:
     working_dir = _get_working_dir(server_mode)
     yml_config_file_path = _get_yml_config_file_path(working_dir)
 

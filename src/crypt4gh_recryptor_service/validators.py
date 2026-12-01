@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 
-def parse_iso_datetime(v):
+def parse_iso_datetime(v: datetime | str) -> datetime:
     if isinstance(v, str):
         v = datetime.fromisoformat(v)
 
@@ -11,5 +11,5 @@ def parse_iso_datetime(v):
     return v
 
 
-def to_iso(v):
+def to_iso(v: datetime | str) -> str:
     return parse_iso_datetime(v).isoformat(timespec='seconds')

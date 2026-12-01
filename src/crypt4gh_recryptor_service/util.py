@@ -1,9 +1,12 @@
 import asyncio
 from pathlib import Path
 import subprocess
+from typing import Any
 
 
-def run_in_subprocess(cmd: str, verbose: bool = False, capture_output: bool = False):
+def run_in_subprocess(cmd: str,
+                      verbose: bool = False,
+                      capture_output: bool = False) -> subprocess.CompletedProcess[Any]:
     if verbose:
         print('-' * 26)
         print(f'Running `{cmd}`:')
@@ -17,7 +20,9 @@ def run_in_subprocess(cmd: str, verbose: bool = False, capture_output: bool = Fa
         text=True if capture_output else False)
 
 
-async def async_run_in_subprocess(cmd: str, verbose: bool = False, capture_output: bool = False):
+async def async_run_in_subprocess(cmd: str,
+                                  verbose: bool = False,
+                                  capture_output: bool = False) -> str | None:
     if verbose:
         print('-' * 26)
         print(f'Running `{cmd}`:')
@@ -41,6 +46,6 @@ def str_as_list(value: object) -> object:
     return [value] if isinstance(value, str) else value
 
 
-def ensure_dirs(dir_path: Path):
+def ensure_dirs(dir_path: Path) -> None:
     if not dir_path.exists():
         dir_path.mkdir(mode=0o700, parents=True)

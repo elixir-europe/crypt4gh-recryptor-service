@@ -7,7 +7,7 @@ import sys
 from crypt4gh_recryptor.operations import do_generate_keypair, do_recrypt_header
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest='operation', required=True)
     generate = commands.add_parser('generate-keypair')
@@ -23,8 +23,11 @@ def main():
     passphrase = json.load(sys.stdin)['passphrase']
     if args.operation == 'generate-keypair':
         return do_generate_keypair(args.private_key, args.public_key, passphrase, args.comment)
-    return do_recrypt_header(args.input, args.decryption_key, [args.encryption_key], args.output,
-                             decryption_passphrase=passphrase)
+    return do_recrypt_header(
+        args.input,
+        args.decryption_key, [args.encryption_key],
+        args.output,
+        decryption_passphrase=passphrase)
 
 
 if __name__ == '__main__':

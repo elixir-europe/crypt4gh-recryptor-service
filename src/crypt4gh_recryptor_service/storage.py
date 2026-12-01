@@ -77,13 +77,13 @@ class HashedFile(Generic[T]):
     def path(self) -> Path:
         return self.dir.joinpath(self._filename)
 
-    def write_to_storage(self):
+    def write_to_storage(self) -> None:
         assert self._content is not None
         with open(self.path, 'wb') as hashed_file:
             hashed_file.write(self._content)
         self.path.chmod(mode=0o600)
 
-    def read_from_storage(self):
+    def read_from_storage(self) -> None:
         with open(self.path, 'rb') as hashed_file:
             self._content = hashed_file.read()
             if self._rename_to_hash and self._filename != self._content_sha256():
@@ -268,7 +268,7 @@ class ComputeKeypairFiles:
     def user_hash(self) -> str:
         return self._get_attr_from_key_files_assume_same('user_hash')
 
-    def read_from_storage(self):
+    def read_from_storage(self) -> None:
         self.public_key_file.read_from_storage()
         self.private_key_file.read_from_storage()
 
