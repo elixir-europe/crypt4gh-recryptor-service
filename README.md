@@ -18,6 +18,27 @@ Install crypt4gh-recryptor-service
 
 `crypt4gh-recryptor-service compute`
 
+Compute mode starts two HTTPS listeners: a public listener for `POST /get_compute_key_info`, protected
+by Keycloak access tokens, and an internal listener for the recryption routes, which accepts only one
+pinned Pulsar client certificate. It refuses to start, and names the invalid settings, unless these are
+configured:
+
+| Setting                      | Description                                                         |
+|------------------------------|---------------------------------------------------------------------|
+| `pulsar_port`                | Port of the internal listener; must differ from `port`              |
+| `pulsar_host`                | Host of the internal listener (default: `localhost`)                |
+| `pulsar_client_certificate`  | PEM file with the single, non-CA client certificate Pulsar uses     |
+| `keycloak_introspection_url` | HTTPS token introspection endpoint, without credentials in the URL  |
+| `keycloak_ca`                | Optional CA bundle for verifying Keycloak (default: system CAs)     |
+| `keycloak_issuer`            | Required `iss` claim of accepted tokens                             |
+| `keycloak_audience`          | Required `aud` claim of accepted tokens                             |
+| `keycloak_client_id`         | Client used to authenticate to the introspection endpoint           |
+| `keycloak_client_secret`     | Secret of that client                                               |
+
+Set each as an environment variable prefixed with `C4GH_RECRYPTOR_` (e.g.
+`C4GH_RECRYPTOR_KEYCLOAK_CLIENT_SECRET`), in `.env`, or in `c4gh_recryptor_compute/c4gh_config.yml`.
+Prefer the environment or `.env` for `keycloak_client_secret`. `use_https` must remain `true`.
+
 ## Compute-mode API
 
 Compute mode exposes three header-focused routes:
