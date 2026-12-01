@@ -14,17 +14,25 @@ class CryptCommandError(RuntimeError):
         super().__init__(f'Crypt4GH {operation} failed with exit status {exit_code}')
 
 
-async def _run_crypt_runner(operation: str, arguments: list[str], passphrase: str | None):
+async def _run_crypt_runner(operation: str, arguments: list[str], passphrase: str | None) -> None:
     # Do not inherit a credential even when it came from a differently named
     # environment variable. Only the pipe carries it to the child.
-    env = {name: value for name, value in os.environ.items()
-           if name != 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE'
-           and (not passphrase or (passphrase not in name and passphrase not in value))}
+    env = {
+        name: value for name,
+        value in os.environ.items() if name != 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE' and
+        (not passphrase or (passphrase not in name and passphrase not in value))
+    }
     try:
         process = await asyncio.create_subprocess_exec(
-            sys.executable, '-m', 'crypt4gh_recryptor_service.crypt_runner', operation, *arguments,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, env=env)
+            sys.executable,
+            '-m',
+            'crypt4gh_recryptor_service.crypt_runner',
+            operation,
+            *arguments,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env)
     except OSError:
         raise RuntimeError(f'Unable to start Crypt4GH {operation}') from None
     try:
@@ -43,15 +51,23 @@ async def crypt4gh_recrypt_header(
     encryption_key_path: Path,
     decryption_passphrase: str | None = None,
     verbose: bool = False,
-):
+) -> HeaderFile:
     headers_dir = in_header_file.path.parent
     out_header_file = HeaderFile(headers_dir)
 
     try:
-        await _run_crypt_runner('recrypt', [
-            '--encryption-key', str(encryption_key_path), '--input', str(in_header_file.path),
-            '--output', str(out_header_file.path), '--decryption-key', str(decryption_key_path),
-        ], decryption_passphrase)
+        await _run_crypt_runner('recrypt',
+                                [
+                                    '--encryption-key',
+                                    str(encryption_key_path),
+                                    '--input',
+                                    str(in_header_file.path),
+                                    '--output',
+                                    str(out_header_file.path),
+                                    '--decryption-key',
+                                    str(decryption_key_path),
+                                ],
+                                decryption_passphrase)
     except CryptCommandError as e:
         if e.exit_code not in (1, 3):
             raise
@@ -66,8 +82,14 @@ async def crypt4gh_generate_keypair(private_key_path: Path,
                                     public_key_path: Path,
                                     passphrase: str,
                                     comment: str,
-                                    verbose: bool = False):
-    await _run_crypt_runner('generate-keypair', [
-        '--private-key', str(private_key_path), '--public-key', str(public_key_path),
-        '--comment', comment,
-    ], passphrase)
+                                    verbose: bool = False) -> None:
+    await _run_crypt_runner('generate-keypair',
+                            [
+                                '--private-key',
+                                str(private_key_path),
+                                '--public-key',
+                                str(public_key_path),
+                                '--comment',
+                                comment,
+                            ],
+                            passphrase)

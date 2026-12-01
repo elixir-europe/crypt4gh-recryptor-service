@@ -17,7 +17,7 @@ class ComputeKeyInfo(ApiModel):
 
     @field_validator('compute_keypair_expiration_date')
     @classmethod
-    def _to_iso(cls, v):
+    def _to_iso(cls, v: datetime | str) -> str:
         return to_iso(v)
 
 
