@@ -20,7 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote_plus
 
 from crypt4gh import header
 from cryptography import x509
@@ -76,6 +76,9 @@ def _public_key_pem(key):
 @pytest.fixture
 def compute_listeners(tmp_path, request):
     fixture_options = getattr(request, 'param', False)
+    options = fixture_options if isinstance(fixture_options, dict) else {}
+    client_id = options.get('client_id', 'test-compute-client')
+    client_secret = options.get('client_secret', 'non-secret-test-client-secret')
     authority_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     authority_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'test CA')])
     now = datetime.now(timezone.utc)
@@ -110,8 +113,8 @@ def compute_listeners(tmp_path, request):
         def do_POST(self):
             form = parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
             type(self).calls += 1
-            expected_basic = base64.b64encode(
-                b'test-compute-client:non-secret-test-client-secret').decode()
+            encoded_credentials = f'{quote_plus(client_id)}:{quote_plus(client_secret)}'
+            expected_basic = base64.b64encode(encoded_credentials.encode()).decode()
             if (self.path != '/introspect' or
                     self.headers.get('Authorization') != f'Basic {expected_basic}'):
                 self.send_response(401)
@@ -172,8 +175,8 @@ def compute_listeners(tmp_path, request):
         'C4GH_RECRYPTOR_KEYCLOAK_CA': str(ca_path),
         'C4GH_RECRYPTOR_KEYCLOAK_ISSUER': 'https://realm.test',
         'C4GH_RECRYPTOR_KEYCLOAK_AUDIENCE': 'compute-service',
-        'C4GH_RECRYPTOR_KEYCLOAK_CLIENT_ID': 'test-compute-client',
-        'C4GH_RECRYPTOR_KEYCLOAK_CLIENT_SECRET': 'non-secret-test-client-secret',
+        'C4GH_RECRYPTOR_KEYCLOAK_CLIENT_ID': client_id,
+        'C4GH_RECRYPTOR_KEYCLOAK_CLIENT_SECRET': client_secret,
     })
     # The app calls mkcert -install even when certificates exist. Suppress only
     # that trust-store side effect; the server still uses real test certificates.
@@ -242,6 +245,19 @@ def test_token_key_request_and_certified_recryption_share_state(compute_listener
     result_header = io.BytesIO(base64.b64decode(result['crypt4gh_header']))
     keys, _ = header.deconstruct(result_header, [(0, bytes(job_key), None)])
     assert keys == [session_key]
+
+
+@pytest.mark.parametrize('compute_listeners', [{
+    'client_id': 'test:client id', 'client_secret': 'test:secret %'
+}], indirect=True)
+def test_oauth_client_credentials_with_reserved_characters(compute_listeners):
+    public_port, _pulsar_port, ca, _cert, _key, _introspection, _state = compute_listeners
+    with httpx.Client(verify=ssl.create_default_context(cafile=str(ca)),
+                      trust_env=False, timeout=10) as client:
+        response = client.post(f'https://127.0.0.1:{public_port}/get_compute_key_info',
+                               headers={'Authorization': 'Bearer synthetic-access-token'},
+                               json={'crypt4gh_user_public_key': _public_key_pem(PrivateKey.generate())})
+    assert response.status_code == 200
 
 
 def test_missing_token_cannot_create_compute_key(compute_listeners):

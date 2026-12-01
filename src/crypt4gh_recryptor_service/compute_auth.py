@@ -4,7 +4,7 @@ import math
 import ssl
 import time
 from typing import Annotated
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 from fastapi import Depends, HTTPException, Request
 import httpx
@@ -60,7 +60,8 @@ async def require_compute_token(
             response = await client.post(
                 settings.keycloak_introspection_url,
                 data={'token': token},
-                auth=(settings.keycloak_client_id, settings.keycloak_client_secret),
+                auth=httpx.BasicAuth(quote_plus(settings.keycloak_client_id),
+                                     quote_plus(settings.keycloak_client_secret)),
             )
             response.raise_for_status()
             claims = response.json()
