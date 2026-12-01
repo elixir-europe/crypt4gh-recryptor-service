@@ -1,5 +1,6 @@
 """Disposable certificates for tests that exercise real TLS handshakes."""
 
+import base64
 from datetime import datetime, timedelta, timezone
 import ipaddress
 from pathlib import Path
@@ -78,6 +79,12 @@ def write_identity(directory: Path, name: str, key: rsa.RSAPrivateKey,
                           serialization.PrivateFormat.PKCS8,
                           serialization.NoEncryption()))
     return cert_path, key_path
+
+
+def trusted_certificate_pem(cert: x509.Certificate) -> bytes:
+    """OpenSSL's TRUSTED CERTIFICATE form, which X.509 parsers do not count as a certificate."""
+    encoded = base64.encodebytes(cert.public_bytes(serialization.Encoding.DER))
+    return b'-----BEGIN TRUSTED CERTIFICATE-----\n%s-----END TRUSTED CERTIFICATE-----\n' % encoded
 
 
 class TlsMaterial(NamedTuple):
