@@ -25,6 +25,7 @@ import pytest
 
 from crypt4gh_test_data import header_for, public_key_pem, session_keys
 from local_services import (free_port,
+                            HttpsTestServer,
                             serving_in_thread,
                             start_service_command,
                             stop_process_group,
@@ -115,7 +116,7 @@ def realm_import(callback: str) -> dict:
 
 
 def command_label(args: tuple[str, ...]) -> tuple[str, str | None]:
-    program = args[0] if args[0] in {'docker', 'certutil'} else 'external command'
+    program = args[0] if args[0] in {'docker', 'mkcert'} else 'external command'
     known_copy_destination = None
     if program == 'docker' and len(args) > 1 and args[1] in {'create', 'cp', 'start', 'rm'}:
         program += f' {args[1]}'
@@ -281,22 +282,31 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
                         flush=True)
 
 
-def browser_environment(tmp_path: Path, ca: Path) -> dict[str, str]:
-    home = tmp_path / 'browser-home'
-    database = home / '.pki' / 'nssdb'
-    database.mkdir(parents=True)
-    command('certutil', '-N', '-d', f'sql:{database}', '--empty-password')
-    command('certutil',
-            '-A',
-            '-d',
-            f'sql:{database}',
-            '-n',
-            'disposable test CA',
-            '-t',
-            'C,,',
-            '-i',
-            str(ca))
-    return os.environ | {'HOME': str(home)}
+def mkcert_server_tls(tmp_path: Path, tls):
+    ca_dir = Path(command('mkcert', '-CAROOT'))
+    ca = ca_dir / 'rootCA.pem'
+    if not ca.is_file() or not (ca_dir / 'rootCA-key.pem').is_file():
+        pytest.fail('An existing mkcert CA certificate and signing key are required; '
+                    'set up mkcert trust in your own shell before running this test', pytrace=False)
+    certificate = tmp_path / 'mkcert-server.pem'
+    key = tmp_path / 'mkcert-server-key.pem'
+    command('mkcert', '-cert-file', str(certificate), '-key-file', str(key),
+            'localhost', '127.0.0.1')
+    return tls._replace(ca=ca, server_certificate=certificate, server_key=key)
+
+
+def complete_browser_sign_in(page, sign_in_url: str, callback: str, browser_error: type[Exception]):
+    try:
+        page.goto(sign_in_url)
+        page.locator('#username').fill(USERNAME)
+        page.locator('#password').fill(PASSWORD)
+        page.locator('#kc-login').click()
+        page.wait_for_url(callback)
+        return page.locator('body').inner_text()
+    except browser_error:
+        pass
+    pytest.fail('Browser sign-in failed; check browser trust and Keycloak availability',
+                pytrace=False)
 
 
 @contextmanager
@@ -346,10 +356,12 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
 
 def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls, monkeypatch):
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import Error as PlaywrightError, sync_playwright
     except ImportError:
         pytest.fail('Install Playwright and Chromium as documented before selecting this test')
 
+    untrusted_tls = tls
+    tls = mkcert_server_tls(tmp_path, tls)
     keycloak_port = free_port()
     user_port = free_port(keycloak_port)
     compute_port = free_port(keycloak_port, user_port)
@@ -393,16 +405,20 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                         ready=lambda: bool(sign_in_urls),
                         description='user service'):
                     with sync_playwright() as playwright:
-                        browser_env = browser_environment(tmp_path, tls.ca)
-                        chromium = playwright.chromium.launch(env=browser_env)
+                        chromium = playwright.chromium.launch()
                         try:
                             page = chromium.new_page()
-                            page.goto(sign_in_urls[0])
-                            page.locator('#username').fill(USERNAME)
-                            page.locator('#password').fill(PASSWORD)
-                            page.locator('#kc-login').click()
-                            page.wait_for_url(callback)
-                            assert 'Sign-in complete' in page.locator('body').inner_text()
+                            untrusted = HttpsTestServer(untrusted_tls)
+                            untrusted.start()
+                            try:
+                                with pytest.raises(PlaywrightError,
+                                                   match='ERR_CERT_AUTHORITY_INVALID'):
+                                    page.goto(untrusted.base_url)
+                            finally:
+                                untrusted.close()
+                            result = complete_browser_sign_in(page, sign_in_urls[0], callback,
+                                                              PlaywrightError)
+                            assert 'Sign-in complete' in result
 
                             page.route(
                                 f'{GALAXY_ORIGIN}/',
