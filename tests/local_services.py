@@ -1,13 +1,17 @@
 """Run services and HTTPS test doubles locally, over real TLS from the test CA."""
 
 import asyncio
-from collections.abc import Callable, Coroutine, Iterator, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from http.client import HTTPMessage
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import logging
+import os
 from pathlib import Path
+import signal
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -18,6 +22,12 @@ import pytest
 import uvicorn
 
 from tls_certificates import TlsMaterial
+
+# Starts a service command as its operator would, but keeps the test CA's server certificate
+# in place of the mkcert certificate that the command would otherwise create and install.
+SERVICE_LAUNCHER = ('from crypt4gh_recryptor_service import cert; '
+                    'cert.setup_ssl_cert = lambda settings: None; '
+                    'from crypt4gh_recryptor_service.main import app; app()')
 
 
 def free_port(*excluded: int) -> int:
@@ -40,12 +50,32 @@ def tls_client(tls: TlsMaterial,
     return httpx.Client(verify=context, trust_env=False, timeout=timeout)
 
 
-def captured_output(capfd: pytest.CaptureFixture[str]) -> str:
-    """Process output since the last read; a logging failure is itself a test failure."""
+def captured_streams(capfd: pytest.CaptureFixture[str]) -> tuple[str, str]:
+    """Standard output and error since the last read; a logging failure fails the test."""
     captured = capfd.readouterr()
-    output = captured.out + captured.err
-    assert '--- Logging error ---' not in output
-    return output
+    assert '--- Logging error ---' not in captured.out + captured.err
+    return captured.out, captured.err
+
+
+def captured_output(capfd: pytest.CaptureFixture[str]) -> str:
+    return ''.join(captured_streams(capfd))
+
+
+def start_service_command(working_dir: Path, mode: str, env: Mapping[str, str],
+                          output: int | None) -> subprocess.Popen[bytes]:
+    return subprocess.Popen([sys.executable, '-c', SERVICE_LAUNCHER, mode],
+                            cwd=working_dir,
+                            env=dict(env),
+                            stdout=output,
+                            stderr=output,
+                            start_new_session=True)
+
+
+def stop_process_group(process: subprocess.Popen[bytes]) -> None:
+    """Stop a command started with start_new_session=True, including its child processes."""
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGTERM)
+    process.wait(timeout=10)
 
 
 def cors_preflight(client: httpx.Client,
@@ -78,13 +108,27 @@ def bound_to_process_streams(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def serving_in_thread(service: Coroutine[Any, Any, None],
                       servers: Sequence[uvicorn.Server],
                       ready: Callable[[], bool],
-                      description: str) -> Iterator[None]:
-    """Run service in a background thread until ready() holds; stop the servers on exit."""
-    thread = threading.Thread(target=asyncio.run, args=(service,))
+                      description: str,
+                      stop_timeout: float = 10) -> Iterator[None]:
+    """Run service in a background thread until ready() holds; stop the servers on exit.
+
+    A failure in the service fails the test, and so does a service that does not stop.
+    """
+    failures: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            asyncio.run(service)
+        except BaseException as failure:  # Raised again in the test's thread.
+            failures.append(failure)
+
+    thread = threading.Thread(target=run, daemon=True)
     thread.start()
     try:
         deadline = time.monotonic() + 10
         while not ready():
+            if failures:
+                raise failures[0]
             if not thread.is_alive() or time.monotonic() > deadline:
                 pytest.fail(f'{description} did not start')
             time.sleep(0.01)
@@ -92,7 +136,54 @@ def serving_in_thread(service: Coroutine[Any, Any, None],
     finally:
         for server in servers:
             server.should_exit = True
-        thread.join(timeout=10)
+        thread.join(timeout=stop_timeout)
+    if thread.is_alive():
+        pytest.fail(f'{description} did not stop')
+    if failures:
+        raise failures[0]
+
+
+class RecordedLogs:
+    def __init__(self) -> None:
+        self.records: list[logging.LogRecord] = []
+
+    @property
+    def text(self) -> str:
+        return self._format(self.records)
+
+    def text_outside(self, thread: threading.Thread) -> str:
+        """Records not made in thread, for example without the test's own HTTP client logs."""
+        return self._format(record for record in self.records if record.thread != thread.ident)
+
+    @staticmethod
+    def _format(records: Iterable[logging.LogRecord]) -> str:
+        formatter = logging.Formatter('%(name)s %(levelname)s %(message)s')
+        return '\n'.join(formatter.format(record) for record in records)
+
+
+@contextmanager
+def recording_logs(monkeypatch: pytest.MonkeyPatch) -> Iterator[RecordedLogs]:
+    """Record every log record from every logger, at every level, for secrecy checks.
+
+    caplog misses records that a secret could be in: uvicorn's loggers do not propagate to
+    the root logger, uvicorn replaces their handlers when a server starts, and records below
+    the configured level are never created. Records are taken after logger filters, so a
+    redacting filter is respected, and before levels or handlers drop them. Output that
+    would have appeared still appears.
+    """
+    logs = RecordedLogs()
+    is_enabled_for = logging.Logger.isEnabledFor
+    call_handlers = logging.Logger.callHandlers
+
+    def record_then_call_handlers(logger: logging.Logger, record: logging.LogRecord) -> None:
+        logs.records.append(record)
+        if is_enabled_for(logger, record.levelno):
+            call_handlers(logger, record)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(logging.Logger, 'isEnabledFor', lambda logger, level: True)
+        patch.setattr(logging.Logger, 'callHandlers', record_then_call_handlers)
+        yield logs
 
 
 class HttpsTestServer:
@@ -100,11 +191,12 @@ class HttpsTestServer:
 
     Subclasses answer POST requests in handle_post with a status and a body. A non-empty
     body is sent as JSON. Header names in handle_post are case-insensitive, as in HTTP.
+    Give identity, a (certificate, key) pair, to present another server certificate.
     """
-    def __init__(self, tls: TlsMaterial) -> None:
+    def __init__(self, tls: TlsMaterial, identity: tuple[Path, Path] | None = None) -> None:
         self.server_instance = ThreadingHTTPServer(('127.0.0.1', 0), self._handler())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(tls.server_certificate, tls.server_key)
+        context.load_cert_chain(*(identity or (tls.server_certificate, tls.server_key)))
         self.server_instance.socket = context.wrap_socket(
             self.server_instance.socket, server_side=True)
         self.thread = threading.Thread(
@@ -122,7 +214,7 @@ class HttpsTestServer:
         self.server_instance.server_close()
         self.thread.join(timeout=5)
 
-    def handle_post(self, path: str, headers: HTTPMessage, body: bytes) -> tuple[int, bytes]:
+    def handle_post(self, path: str, headers: Message, body: bytes) -> tuple[int, bytes]:
         raise NotImplementedError
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:

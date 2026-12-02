@@ -4,23 +4,25 @@ The Keycloak token endpoint and the compute key service are local test doubles, 
 ordinary suite must not depend on a running Keycloak or compute service. A recording browser
 stands in for the user's browser: it receives the sign-in URL, and the test plays the browser's
 part by asking the Keycloak double for a code and following the redirect to the callback.
-TLS, PKCE and Crypt4GH operations stay real. The opt-in browser test in tests/integration covers
-a real browser and a real Keycloak.
+One test starts the real `user` command, with a recording BROWSER command in place of the
+browser. TLS, PKCE and Crypt4GH operations stay real. The opt-in browser test in
+tests/integration covers a real browser and a real Keycloak.
 """
 
 import asyncio
 import base64
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from email.message import Message
 import functools
 from hashlib import sha256
-from http.client import HTTPMessage
 import json
 import os
 from pathlib import Path
 import secrets
 import shutil
-import socket
+import sys
+import threading
 import time
 from typing import Annotated, Callable, cast, ContextManager, Iterator, NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
@@ -29,6 +31,7 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service import user_server
 from crypt4gh_recryptor_service.config import ServerMode, UserSettings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
+from cryptography.hazmat.primitives import serialization
 import httpx
 from nacl.public import PrivateKey
 from pydantic import ValidationError
@@ -36,14 +39,21 @@ import pytest
 
 from crypt4gh_test_data import header_for, public_key_pem, session_keys
 from local_services import (bound_to_process_streams,
-                            captured_output,
+                            captured_streams,
                             cors_preflight,
                             free_port,
                             HttpsTestServer,
+                            RecordedLogs,
+                            recording_logs,
                             serving_in_thread,
+                            start_service_command,
+                            stop_process_group,
                             tls_client)
-from service_settings import loaded_settings, write_service_state
-from tls_certificates import TlsMaterial
+from service_settings import (as_environment,
+                              environment_without_settings,
+                              loaded_settings,
+                              write_service_state)
+from tls_certificates import CertificateAuthority, TlsMaterial, write_identity
 
 ACCESS_TOKEN = 'synthetic-user-access-token'
 REFRESH_TOKEN = 'synthetic-user-refresh-token'
@@ -52,9 +62,12 @@ REALM_PATH = '/realms/test'
 GALAXY_ORIGIN = 'https://galaxy.example.org'
 OTHER_ORIGIN = 'https://not-galaxy.example.org'
 COMPUTE_KEYPAIR_ID = 'cnk:synthetic'
+COMPUTE_ERROR_MARKER = 'synthetic-compute-error-detail'
 USER_KEY_PASSPHRASE = 'non-secret-user-key-passphrase'
+TOKEN_LIFETIME_FOR_EXPIRY = 3
 
 UserKeys = tuple[Path, Path]
+Identity = tuple[Path, Path]
 
 
 class Endpoints(NamedTuple):
@@ -74,10 +87,10 @@ def _s256(verifier: str) -> str:
     return base64.urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b'=').decode()
 
 
-class FakeKeycloak(HttpsTestServer):
+class MockKeycloakAuthorizationCodeFlow(HttpsTestServer):
     """Issues codes for sign-in URLs and exchanges them, with PKCE, at the token endpoint."""
-    def __init__(self, tls: TlsMaterial, token_lifetime: int) -> None:
-        super().__init__(tls)
+    def __init__(self, tls: TlsMaterial, token_lifetime: int, identity: Identity | None) -> None:
+        super().__init__(tls, identity)
         self.token_lifetime = token_lifetime
         self.reject_exchange = False
         self.pending_codes: dict[str, dict[str, str]] = {}
@@ -97,7 +110,7 @@ class FakeKeycloak(HttpsTestServer):
         self.issued_codes.append(code)
         return _with_query(params['redirect_uri'], code=code, state=params['state'])
 
-    def handle_post(self, path: str, headers: HTTPMessage, body: bytes) -> tuple[int, bytes]:
+    def handle_post(self, path: str, headers: Message, body: bytes) -> tuple[int, bytes]:
         self.token_requests += 1
         form = _single_values(body.decode())
         self.verifiers.append(form.get('code_verifier', ''))
@@ -119,21 +132,26 @@ class FakeKeycloak(HttpsTestServer):
             })
 
 
-class FakeCompute(HttpsTestServer):
+class MockComputeKeyInfoEndpoint(HttpsTestServer):
     """Compute key service that records each request and returns a real compute public key."""
-    def __init__(self, tls: TlsMaterial) -> None:
-        super().__init__(tls)
+    def __init__(self, tls: TlsMaterial, identity: Identity | None) -> None:
+        super().__init__(tls, identity)
         self.private_key = PrivateKey.generate()
         self.authorizations: list[str | None] = []
+        self.requests: list[object] = []
+        self.error_status: int | None = None
 
     @property
     def port(self) -> int:
         return self.server_instance.server_port
 
-    def handle_post(self, path: str, headers: HTTPMessage, body: bytes) -> tuple[int, bytes]:
+    def handle_post(self, path: str, headers: Message, body: bytes) -> tuple[int, bytes]:
         self.authorizations.append(headers.get('Authorization'))
+        self.requests.append(json.loads(body) if body else None)
         if path != '/get_compute_key_info':
             return _json(404, {})
+        if self.error_status is not None:
+            return _json(self.error_status, {'detail': COMPUTE_ERROR_MARKER})
         expires = datetime.now(timezone.utc) + timedelta(days=1)
         return _json(
             200,
@@ -145,35 +163,62 @@ class FakeCompute(HttpsTestServer):
 
 
 class RecordingBrowser:
-    """Stands in for webbrowser.open; records each URL and whether the listener accepted it."""
-    def __init__(self, port: int, can_open: bool) -> None:
-        self.port = port
+    """Stands in for webbrowser.open; records each URL and whether the service answered HTTPS.
+
+    The check runs inside the call, as a browser would connect while it opens. A service that
+    blocks its event loop while it opens the browser cannot answer, and the check fails.
+    """
+    def __init__(self, service_url: str, tls: TlsMaterial, can_open: bool) -> None:
+        self.service_url = service_url
+        self.tls = tls
         self.can_open = can_open
         self.urls: list[str] = []
-        self.listener_ready: list[bool] = []
+        self.service_answered: list[bool] = []
 
     def __call__(self, url: str) -> bool:
-        self.listener_ready.append(_accepts_connections(self.port))
+        self.service_answered.append(self._service_answers_https())
         self.urls.append(url)
         return self.can_open
+
+    def _service_answers_https(self) -> bool:
+        try:
+            with tls_client(self.tls, timeout=2) as client:
+                return client.get(f'{self.service_url}/info').status_code == 200
+        except httpx.HTTPError:
+            return False
+
+
+class CommandBrowser:
+    """A BROWSER command for a service run as a real command; it records each URL in a file."""
+    def __init__(self, directory: Path) -> None:
+        self.urls_file = directory / 'browser-urls.txt'
+        self.command = directory / 'record-browser'
+        self.command.write_text(f'#!{sys.executable}\nimport sys\n'
+                                f'with open({str(self.urls_file)!r}, "a") as urls:\n'
+                                '    urls.write(sys.argv[1] + "\\n")\n')
+        self.command.chmod(0o755)
+
+    @property
+    def urls(self) -> list[str]:
+        return self.urls_file.read_text().splitlines() if self.urls_file.exists() else []
 
 
 class UserService(NamedTuple):
     url: str
     tls: TlsMaterial
     browser: RecordingBrowser
-    keycloak: FakeKeycloak
-    compute: FakeCompute
+    keycloak: MockKeycloakAuthorizationCodeFlow
+    compute: MockComputeKeyInfoEndpoint
     user_public_key: Path
     root: Path
     capfd: pytest.CaptureFixture[str]
+    logs: RecordedLogs
 
     def client(self) -> httpx.Client:
         return tls_client(self.tls)
 
     def follow_redirect(self, callback_url: str) -> httpx.Response:
-        with self.client() as client:
-            return client.get(callback_url)
+        return _follow_redirect(self.tls, callback_url)
 
     def complete_sign_in(self) -> httpx.Response:
         return self.follow_redirect(self.keycloak.authorize(self.browser.urls[-1]))
@@ -181,15 +226,15 @@ class UserService(NamedTuple):
     def recrypt(self,
                 session_key: bytes = b'\x01' * 32,
                 headers: dict[str, str] | None = None) -> httpx.Response:
-        user_public = crypt4gh.keys.get_public_key(self.user_public_key)
-        with self.client() as client:
-            return client.post(
-                f'{self.url}/recrypt_header',
-                json={'crypt4gh_header': header_for(user_public, session_key)},
-                headers=headers)
+        return _recrypt(self.tls, self.url, self.user_public_key, session_key, headers)
 
-    def output(self) -> str:
-        return captured_output(self.capfd)
+    def streams(self) -> tuple[str, str]:
+        """Standard output and standard error of the service since the last read."""
+        return captured_streams(self.capfd)
+
+    def service_logs(self) -> str:
+        """Log records from the service's threads, without the test's own HTTP client logs."""
+        return self.logs.text_outside(threading.current_thread())
 
     def files_containing(self, *values: str) -> list[Path]:
         return [
@@ -198,12 +243,22 @@ class UserService(NamedTuple):
         ]
 
 
-def _accepts_connections(port: int) -> bool:
-    try:
-        with socket.create_connection(('127.0.0.1', port), timeout=1):
-            return True
-    except OSError:
-        return False
+def _follow_redirect(tls: TlsMaterial, callback_url: str) -> httpx.Response:
+    with tls_client(tls) as client:
+        return client.get(callback_url)
+
+
+def _recrypt(tls: TlsMaterial,
+             service_url: str,
+             user_public_key: Path,
+             session_key: bytes,
+             headers: dict[str, str] | None = None) -> httpx.Response:
+    user_public = crypt4gh.keys.get_public_key(user_public_key)
+    with tls_client(tls) as client:
+        return client.post(
+            f'{service_url}/recrypt_header',
+            json={'crypt4gh_header': header_for(user_public, session_key)},
+            headers=headers)
 
 
 def _single_values(query: str) -> dict[str, str]:
@@ -224,6 +279,19 @@ def _with_query(url: str, **changes: str | None) -> str:
 
 def _recrypted_session_keys(response: httpx.Response, recipient: PrivateKey) -> list[bytes]:
     return session_keys(response.json()['crypt4gh_header'], recipient)
+
+
+def _wrong_host_identity(tls: TlsMaterial, service: str) -> Identity:
+    """A certificate from the trusted test CA, but for a host name the service is not at."""
+    return write_identity(tls.directory,
+                          f'{service}-wrong-host',
+                          *tls.authority.issue_server(['wrong-host.test']))
+
+
+def _untrusted_ca(tls: TlsMaterial) -> Path:
+    path = tls.directory / 'untrusted-ca.pem'
+    path.write_bytes(CertificateAuthority().certificate.public_bytes(serialization.Encoding.PEM))
+    return path
 
 
 @pytest.fixture(scope='module')
@@ -272,35 +340,80 @@ def browser_can_open() -> bool:
 
 
 @pytest.fixture
-def fake_keycloak(tls: Annotated[TlsMaterial, pytest.fixture],
-                  token_lifetime: Annotated[int, pytest.fixture]) -> Iterator[FakeKeycloak]:
-    keycloak = FakeKeycloak(tls, token_lifetime)
+def keycloak_tls_fault() -> str | None:
+    """Parametrize with 'untrusted-ca' or 'wrong-host' to make Keycloak's certificate unusable."""
+    return None
+
+
+@pytest.fixture
+def compute_tls_fault() -> str | None:
+    """Parametrize with 'untrusted-ca' or 'wrong-host' to make compute's certificate unusable."""
+    return None
+
+
+@pytest.fixture
+def mock_keycloak_authorization_code_flow(
+    tls: Annotated[TlsMaterial, pytest.fixture],
+    token_lifetime: Annotated[int, pytest.fixture],
+    keycloak_tls_fault: Annotated[str | None, pytest.fixture]
+) -> Iterator[MockKeycloakAuthorizationCodeFlow]:
+    identity = _wrong_host_identity(tls, 'keycloak') if keycloak_tls_fault == 'wrong-host' else None
+    keycloak = MockKeycloakAuthorizationCodeFlow(tls, token_lifetime, identity)
     keycloak.start()
     yield keycloak
     keycloak.close()
 
 
 @pytest.fixture
-def fake_compute(tls: Annotated[TlsMaterial, pytest.fixture]) -> Iterator[FakeCompute]:
-    compute = FakeCompute(tls)
+def mock_compute_key_info_endpoint(
+    tls: Annotated[TlsMaterial, pytest.fixture],
+    compute_tls_fault: Annotated[str | None,
+                                 pytest.fixture]) -> Iterator[MockComputeKeyInfoEndpoint]:
+    identity = _wrong_host_identity(tls, 'compute') if compute_tls_fault == 'wrong-host' else None
+    compute = MockComputeKeyInfoEndpoint(tls, identity)
     compute.start()
     yield compute
     compute.close()
 
 
 @pytest.fixture
-def endpoints(fake_keycloak: Annotated[FakeKeycloak, pytest.fixture],
-              fake_compute: Annotated[FakeCompute, pytest.fixture]) -> Endpoints:
+def endpoints(
+    mock_keycloak_authorization_code_flow: Annotated[MockKeycloakAuthorizationCodeFlow,
+                                                     pytest.fixture],
+    mock_compute_key_info_endpoint: Annotated[MockComputeKeyInfoEndpoint,
+                                              pytest.fixture]) -> Endpoints:
     """Where the user service finds Keycloak and compute.
 
     Parametrize with OFFLINE_ENDPOINTS so that the HTTPS doubles do not start.
     """
-    return Endpoints(fake_keycloak.issuer, fake_compute.port)
+    return Endpoints(mock_keycloak_authorization_code_flow.issuer,
+                     mock_compute_key_info_endpoint.port)
 
 
 @pytest.fixture
 def port() -> int:
     return free_port()
+
+
+@pytest.fixture
+def user_settings_values(
+        tls: Annotated[TlsMaterial, pytest.fixture],
+        port: Annotated[int, pytest.fixture],
+        endpoints: Annotated[Endpoints, pytest.fixture],
+        user_key_passphrase: Annotated[str, pytest.fixture],
+        keycloak_tls_fault: Annotated[str | None, pytest.fixture],
+        compute_tls_fault: Annotated[str | None, pytest.fixture],
+        settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
+    """The user settings an operator would set as C4GH_RECRYPTOR_ variables."""
+    return {
+        'dev_mode': 'false',
+        'private_key_passphrase': user_key_passphrase,
+        'keycloak_issuer': endpoints.keycloak_issuer,
+        'keycloak_client_id': CLIENT_ID,
+        'keycloak_callback_url': f'https://127.0.0.1:{port}/auth/callback',
+        'keycloak_ca': str(_untrusted_ca(tls) if keycloak_tls_fault == 'untrusted-ca' else tls.ca),
+        'compute_ca': str(_untrusted_ca(tls) if compute_tls_fault == 'untrusted-ca' else tls.ca),
+    } | settings_overrides
 
 
 @pytest.fixture
@@ -313,7 +426,7 @@ def user_settings(
         user_key_pairs: Annotated[Callable[[str], UserKeys], pytest.fixture],
         user_key_passphrase: Annotated[str, pytest.fixture],
         allowed_origins: Annotated[list[str], pytest.fixture],
-        settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> Iterator[UserSettings]:
+        user_settings_values: Annotated[dict[str, str], pytest.fixture]) -> Iterator[UserSettings]:
     write_service_state(
         tmp_path,
         ServerMode.USER,
@@ -324,16 +437,7 @@ def user_settings(
             'compute_port': endpoints.compute_port,
             'allowed_origins': allowed_origins,
         })
-    settings = {
-        'dev_mode': 'false',
-        'private_key_passphrase': user_key_passphrase,
-        'keycloak_issuer': endpoints.keycloak_issuer,
-        'keycloak_client_id': CLIENT_ID,
-        'keycloak_callback_url': f'https://127.0.0.1:{port}/auth/callback',
-        'keycloak_ca': str(tls.ca),
-        'compute_ca': str(tls.ca),
-    } | settings_overrides
-    with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, settings) as loaded:
+    with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, user_settings_values) as loaded:
         user = cast(UserSettings, loaded)
         private_key, public_key = user_key_pairs(user_key_passphrase)
         shutil.copy(private_key, user.user_private_key_path)
@@ -348,29 +452,33 @@ def start_user_service(
     capfd: Annotated[pytest.CaptureFixture[str], pytest.fixture],
     tls: Annotated[TlsMaterial, pytest.fixture],
     port: Annotated[int, pytest.fixture],
-    fake_keycloak: Annotated[FakeKeycloak, pytest.fixture],
-    fake_compute: Annotated[FakeCompute, pytest.fixture],
+    mock_keycloak_authorization_code_flow: Annotated[MockKeycloakAuthorizationCodeFlow,
+                                                     pytest.fixture],
+    mock_compute_key_info_endpoint: Annotated[MockComputeKeyInfoEndpoint, pytest.fixture],
     browser_can_open: Annotated[bool, pytest.fixture],
     user_settings: Annotated[UserSettings, pytest.fixture]
 ) -> Callable[[], ContextManager[UserService]]:
     """Start the user service; each start is a fresh process-equivalent with its own browser."""
     @contextmanager
     def start() -> Iterator[UserService]:
-        browser = RecordingBrowser(port, browser_can_open)
-        with bound_to_process_streams(monkeypatch):
-            service = user_server.create_service(user_settings)
-        with serving_in_thread(
-                user_server.serve(service, browser), [service.server],
-                ready=lambda: bool(browser.urls),
-                description='user service sign-in'):
-            yield UserService(f'https://127.0.0.1:{port}',
-                              tls,
-                              browser,
-                              fake_keycloak,
-                              fake_compute,
-                              user_settings.user_public_key_path,
-                              tmp_path,
-                              capfd)
+        url = f'https://127.0.0.1:{port}'
+        browser = RecordingBrowser(url, tls, browser_can_open)
+        with recording_logs(monkeypatch) as logs:
+            with bound_to_process_streams(monkeypatch):
+                service = user_server.create_service(user_settings)
+            with serving_in_thread(
+                    user_server.serve(service, browser), [service.server],
+                    ready=lambda: bool(browser.urls),
+                    description='user service sign-in'):
+                yield UserService(url,
+                                  tls,
+                                  browser,
+                                  mock_keycloak_authorization_code_flow,
+                                  mock_compute_key_info_endpoint,
+                                  user_settings.user_public_key_path,
+                                  tmp_path,
+                                  capfd,
+                                  logs)
 
     return start
 
@@ -383,9 +491,9 @@ def user_service(
         yield service
 
 
-def test_browser_opens_once_after_listener_accepts_connections(
+def test_browser_opens_once_after_the_service_answers_https(
         user_service: Annotated[UserService, pytest.fixture]) -> None:
-    assert user_service.browser.listener_ready == [True]
+    assert user_service.browser.service_answered == [True]
 
 
 def test_sign_in_url_requests_authorization_code_with_s256_pkce(
@@ -400,6 +508,46 @@ def test_sign_in_url_requests_authorization_code_with_s256_pkce(
     assert 'openid' in params['scope'].split()
     assert params['code_challenge_method'] == 'S256'
     assert params['state'] and params['code_challenge']
+
+
+def test_user_command_opens_one_sign_in_and_serves_recryption_after_it(
+        tmp_path: Annotated[Path, pytest.fixture],
+        tls: Annotated[TlsMaterial, pytest.fixture],
+        port: Annotated[int, pytest.fixture],
+        mock_keycloak_authorization_code_flow: Annotated[MockKeycloakAuthorizationCodeFlow,
+                                                         pytest.fixture],
+        mock_compute_key_info_endpoint: Annotated[MockComputeKeyInfoEndpoint, pytest.fixture],
+        user_settings: Annotated[UserSettings, pytest.fixture],
+        user_settings_values: Annotated[dict[str, str], pytest.fixture]) -> None:
+    browser = CommandBrowser(tmp_path)
+    environment = (
+        environment_without_settings() | as_environment(user_settings_values) | {
+            'BROWSER': str(browser.command)
+        })
+    output_path = tmp_path / 'user-command.log'
+    with open(output_path, 'wb') as output:
+        process = start_service_command(tmp_path, 'user', environment, output.fileno())
+    try:
+        deadline = time.monotonic() + 20
+        while not browser.urls and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert browser.urls, f'no sign-in was opened:\n{output_path.read_text()[-3000:]}'
+        session_key = os.urandom(32)
+
+        signed_in = _follow_redirect(
+            tls, mock_keycloak_authorization_code_flow.authorize(browser.urls[0]))
+        response = _recrypt(tls,
+                            f'https://127.0.0.1:{port}',
+                            user_settings.user_public_key_path,
+                            session_key)
+
+        assert signed_in.status_code == 200
+        assert response.status_code == 200
+        assert _recrypted_session_keys(response,
+                                       mock_compute_key_info_endpoint.private_key) == [session_key]
+        assert len(browser.urls) == 1, 'every worker would open its own sign-in'
+    finally:
+        stop_process_group(process)
 
 
 def test_recryption_before_sign_in_is_refused_without_contacting_compute(
@@ -424,6 +572,9 @@ def test_signed_in_recryption_sends_token_only_to_compute(
 
     assert response.status_code == 200
     assert user_service.compute.authorizations == [f'Bearer {ACCESS_TOKEN}']
+    assert user_service.compute.requests == [{
+        'crypt4gh_user_public_key': user_service.user_public_key.read_text()
+    }]
     assert response.json()['crypt4gh_compute_keypair_id'] == COMPUTE_KEYPAIR_ID
     assert _recrypted_session_keys(response, user_service.compute.private_key) == [session_key]
     assert ACCESS_TOKEN not in response.text
@@ -440,16 +591,20 @@ def test_later_requests_reuse_the_sign_in(
     assert user_service.keycloak.token_requests == 1
 
 
-@pytest.mark.parametrize('token_lifetime', [1])
-def test_expired_sign_in_is_refused_without_contacting_compute(
+@pytest.mark.parametrize('token_lifetime', [TOKEN_LIFETIME_FOR_EXPIRY])
+def test_expired_sign_in_is_refused_without_contacting_compute_or_signing_in_again(
         user_service: Annotated[UserService, pytest.fixture]) -> None:
-    user_service.complete_sign_in()
-    time.sleep(1.5)
+    assert user_service.complete_sign_in().status_code == 200
+    signed_in_at = time.monotonic()
+    assert user_service.recrypt().status_code == 200
+    time.sleep(max(0.0, signed_in_at + TOKEN_LIFETIME_FOR_EXPIRY + 0.5 - time.monotonic()))
 
     response = user_service.recrypt()
 
     assert response.status_code == 401
-    assert user_service.compute.authorizations == []
+    assert len(user_service.browser.urls) == 1
+    assert user_service.keycloak.token_requests == 1
+    assert len(user_service.compute.authorizations) == 1
 
 
 def test_restart_starts_a_new_sign_in_and_forgets_the_token(
@@ -464,6 +619,47 @@ def test_restart_starts_a_new_sign_in_and_forgets_the_token(
     assert response.status_code == 401
     assert _query(second.browser.urls[0])['state'] != _query(first.browser.urls[0])['state']
     assert len(second.compute.authorizations) == 1
+
+
+@pytest.mark.parametrize('compute_status', [401, 503])
+def test_compute_error_gives_bad_gateway_without_its_detail_and_keeps_the_sign_in(
+        user_service: Annotated[UserService, pytest.fixture], compute_status: int) -> None:
+    assert user_service.complete_sign_in().status_code == 200
+    user_service.compute.error_status = compute_status
+
+    failed = user_service.recrypt()
+    user_service.compute.error_status = None
+    recovered = user_service.recrypt()
+
+    assert failed.status_code == 502
+    assert COMPUTE_ERROR_MARKER not in failed.text
+    assert 'crypt4gh_header' not in failed.text
+    assert recovered.status_code == 200
+
+
+@pytest.mark.parametrize('compute_tls_fault', ['untrusted-ca', 'wrong-host'])
+def test_unverified_compute_certificate_gets_no_token_and_gives_bad_gateway(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
+    assert user_service.complete_sign_in().status_code == 200
+
+    response = user_service.recrypt()
+
+    assert response.status_code == 502
+    assert 'crypt4gh_header' not in response.text
+    assert user_service.compute.authorizations == []
+
+
+@pytest.mark.parametrize('keycloak_tls_fault', ['untrusted-ca', 'wrong-host'])
+def test_unverified_keycloak_certificate_fails_sign_in(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
+    callback = user_service.keycloak.authorize(user_service.browser.urls[0])
+
+    response = user_service.follow_redirect(callback)
+
+    assert response.status_code == 502
+    assert user_service.keycloak.token_requests == 0
+    assert user_service.recrypt().status_code == 401
+    assert user_service.compute.authorizations == []
 
 
 @pytest.mark.parametrize('tampering', [
@@ -533,51 +729,81 @@ def test_tokens_are_not_written_to_disk(
     assert user_service.files_containing(ACCESS_TOKEN, REFRESH_TOKEN) == []
 
 
-def test_logs_and_responses_omit_sign_in_secrets(
-        user_service: Annotated[UserService, pytest.fixture]) -> None:
-    state = _query(user_service.browser.urls[0])['state']
-    rejected = user_service.follow_redirect(
-        _with_query(
-            user_service.keycloak.authorize(user_service.browser.urls[0]), state='unmatched-state'))
-    signed_in = user_service.complete_sign_in()
-    recrypted = user_service.recrypt()
+@pytest.mark.parametrize(
+    'settings_overrides', [{}, {
+        'dev_mode': 'true'
+    }], ids=['default-output', 'development-output'])
+@pytest.mark.parametrize('sign_in_outcome', ['signed-in', 'rejected-exchange'])
+def test_logs_and_responses_omit_sign_in_secrets(user_service: Annotated[UserService,
+                                                                         pytest.fixture],
+                                                 sign_in_outcome: str) -> None:
+    sign_in_url = user_service.browser.urls[0]
+    state = _query(sign_in_url)['state']
+    unmatched = _with_query(user_service.keycloak.authorize(sign_in_url), state='unmatched-state')
+    user_service.keycloak.reject_exchange = sign_in_outcome == 'rejected-exchange'
 
-    output = rejected.text + signed_in.text + recrypted.text + user_service.output()
+    responses = [
+        user_service.follow_redirect(unmatched),
+        user_service.complete_sign_in(),
+        user_service.recrypt(),
+    ]
+
+    expected = [400, 200, 200] if sign_in_outcome == 'signed-in' else [400, 502, 401]
+    assert [response.status_code for response in responses] == expected
+    output = ''.join(response.text for response in responses)
+    output += ''.join(user_service.streams()) + user_service.service_logs()
     sign_in_secrets = [
         ACCESS_TOKEN,
         REFRESH_TOKEN,
         state,
         *user_service.keycloak.issued_codes,
-        *user_service.keycloak.verifiers
+        *user_service.keycloak.verifiers,
     ]
     assert all(secret not in output for secret in sign_in_secrets)
 
 
-@pytest.mark.parametrize('browser_can_open', [False])
-def test_without_a_browser_the_sign_in_url_is_shown_on_the_terminal_but_not_logged(
-        user_service: Annotated[UserService, pytest.fixture],
-        caplog: Annotated[pytest.LogCaptureFixture, pytest.fixture]) -> None:
+def test_with_a_browser_the_sign_in_url_is_not_printed(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
     [url] = user_service.browser.urls
 
-    assert url in user_service.output()
-    assert _query(url)['state'] not in caplog.text
-    assert user_service.complete_sign_in().status_code == 200
+    output, errors = user_service.streams()
+
+    assert _query(url)['state'] not in output + errors
+
+
+@pytest.mark.parametrize('browser_can_open', [False])
+def test_without_a_browser_the_sign_in_url_is_printed_once_to_standard_output_only(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
+    [url] = user_service.browser.urls
+    state = _query(url)['state']
+
+    output, errors = user_service.streams()
+    signed_in = user_service.follow_redirect(user_service.keycloak.authorize(url))
+
+    assert output.count(url) == 1
+    assert state not in errors
+    assert state not in user_service.service_logs()
+    assert signed_in.status_code == 200
+    assert state not in signed_in.text
 
 
 @pytest.mark.parametrize('allowed_origins', [[GALAXY_ORIGIN]])
 def test_only_the_configured_galaxy_origin_can_use_recryption_from_a_browser(
         user_service: Annotated[UserService, pytest.fixture]) -> None:
-    user_service.complete_sign_in()
+    assert user_service.complete_sign_in().status_code == 200
     recrypt_url = f'{user_service.url}/recrypt_header'
+    session_key = os.urandom(32)
 
     with user_service.client() as client:
         allowed = cors_preflight(client, recrypt_url, GALAXY_ORIGIN)
         other = cors_preflight(client, recrypt_url, OTHER_ORIGIN)
-    recrypted = user_service.recrypt(headers={'Origin': GALAXY_ORIGIN})
+    recrypted = user_service.recrypt(session_key, headers={'Origin': GALAXY_ORIGIN})
 
     assert allowed.status_code == 200
     assert allowed.headers['access-control-allow-origin'] == GALAXY_ORIGIN
+    assert recrypted.status_code == 200
     assert recrypted.headers['access-control-allow-origin'] == GALAXY_ORIGIN
+    assert _recrypted_session_keys(recrypted, user_service.compute.private_key) == [session_key]
     assert 'access-control-allow-origin' not in other.headers
 
 

@@ -1,0 +1,84 @@
+"""Check the test utilities that run services, so that service failures cannot pass unseen."""
+
+import asyncio
+import logging
+import logging.config
+import threading
+import time
+
+import pytest
+from uvicorn.config import LOGGING_CONFIG
+
+from local_services import recording_logs, serving_in_thread
+
+MARKER = 'synthetic-log-marker'
+
+
+def test_a_service_failure_after_readiness_fails_the_test() -> None:
+    started = threading.Event()
+
+    async def failing_service() -> None:
+        started.set()
+        raise RuntimeError('service failed after readiness')
+
+    with pytest.raises(RuntimeError, match='service failed after readiness'):
+        with serving_in_thread(failing_service(), [], ready=started.is_set, description='service'):
+            time.sleep(0.1)
+
+
+def test_a_service_that_does_not_stop_fails_the_test() -> None:
+    started, release = threading.Event(), threading.Event()
+
+    async def service_ignoring_shutdown() -> None:
+        started.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+
+    try:
+        with pytest.raises(pytest.fail.Exception, match='service did not stop'):
+            with serving_in_thread(
+                    service_ignoring_shutdown(), [],
+                    ready=started.is_set,
+                    description='service',
+                    stop_timeout=0.2):
+                pass
+    finally:
+        release.set()
+
+
+def test_log_recording_includes_uvicorn_and_unhandled_info_records(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    with recording_logs(monkeypatch) as logs:
+        # uvicorn applies its own logging configuration when a server is created.
+        logging.config.dictConfig(LOGGING_CONFIG)
+        logging.getLogger('uvicorn.error').info('uvicorn %s', MARKER)
+        logging.getLogger('uvicorn.access').info('access %s', MARKER)
+        logging.getLogger('crypt4gh_recryptor_service.example').info('service %s', MARKER)
+
+    assert f'uvicorn {MARKER}' in logs.text
+    assert f'access {MARKER}' in logs.text
+    assert f'service {MARKER}' in logs.text
+
+
+def test_log_recording_respects_a_redacting_logger_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    logger = logging.getLogger('crypt4gh_recryptor_service.redacted')
+    monkeypatch.setattr(logger, 'filters', [lambda record: MARKER not in record.getMessage()])
+
+    with recording_logs(monkeypatch) as logs:
+        logger.warning('secret %s', MARKER)
+
+    assert MARKER not in logs.text
+
+
+def test_log_text_outside_a_thread_keeps_records_from_other_threads(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    logger = logging.getLogger('crypt4gh_recryptor_service.example')
+    with recording_logs(monkeypatch) as logs:
+        logger.info('test thread %s', MARKER)
+        service = threading.Thread(target=logger.info, args=('service thread %s', MARKER))
+        service.start()
+        service.join()
+
+    text = logs.text_outside(threading.current_thread())
+    assert f'service thread {MARKER}' in text
+    assert f'test thread {MARKER}' not in text

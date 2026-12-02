@@ -9,14 +9,13 @@ unit-tested in test_compute_auth and test_compute_server.
 
 import base64
 from contextlib import suppress
-from http.client import HTTPMessage
+from email.message import Message
 import json
 import os
 from pathlib import Path
 import signal
 import socket
 import subprocess
-import sys
 import time
 from typing import Annotated, cast, Iterator, NamedTuple
 from urllib.parse import parse_qs, quote_plus
@@ -34,6 +33,8 @@ from local_services import (bound_to_process_streams,
                             free_port,
                             HttpsTestServer,
                             serving_in_thread,
+                            start_service_command,
+                            stop_process_group,
                             tls_client)
 from service_settings import (as_environment,
                               environment_without_settings,
@@ -44,9 +45,6 @@ from tls_certificates import (CertificateAuthority,
                               trusted_certificate_pem,
                               write_identity)
 
-COMPUTE_LAUNCHER = ('from crypt4gh_recryptor_service import cert; '
-                    'cert.setup_ssl_cert = lambda settings: None; '
-                    'from crypt4gh_recryptor_service.main import app; app()')
 ACCESS_TOKEN = 'synthetic-access-token'
 AUTHORIZATION = {'Authorization': f'Bearer {ACCESS_TOKEN}'}
 CLIENT_ID = 'test-compute-client'
@@ -54,7 +52,7 @@ CLIENT_SECRET = 'non-secret-test-client-secret'
 PASSPHRASE = 'non-secret-test-passphrase'
 
 
-class FakeKeycloak(HttpsTestServer):
+class MockKeycloakTokenIntrospection(HttpsTestServer):
     """Local HTTPS introspection server that accepts only ACCESS_TOKEN."""
     def __init__(self, tls: TlsMaterial) -> None:
         super().__init__(tls)
@@ -66,7 +64,7 @@ class FakeKeycloak(HttpsTestServer):
     def url(self) -> str:
         return f'{self.base_url}/introspect'
 
-    def handle_post(self, path: str, headers: HTTPMessage, body: bytes) -> tuple[int, bytes]:
+    def handle_post(self, path: str, headers: Message, body: bytes) -> tuple[int, bytes]:
         form = parse_qs(body.decode())
         self.calls += 1
         encoded = f'{quote_plus(CLIENT_ID)}:{quote_plus(CLIENT_SECRET)}'
@@ -89,7 +87,7 @@ class Ports(NamedTuple):
 class ComputeListeners(NamedTuple):
     ports: Ports
     tls: TlsMaterial
-    keycloak: FakeKeycloak
+    keycloak: MockKeycloakTokenIntrospection
     state: Path
     capfd: pytest.CaptureFixture[str]
 
@@ -155,18 +153,10 @@ def _header_for_compute_key(key_info: dict[str, str], sender_key: PrivateKey,
 
 def _start_compute_command(working_dir: Path, settings_env: dict[str, str],
                            output: int) -> subprocess.Popen[bytes]:
-    return subprocess.Popen([sys.executable, '-c', COMPUTE_LAUNCHER, 'compute'],
-                            cwd=working_dir,
-                            env=environment_without_settings() | settings_env,
-                            stdout=output,
-                            stderr=output,
-                            start_new_session=True)
-
-
-def _stop(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is None:
-        os.killpg(process.pid, signal.SIGTERM)
-    process.wait(timeout=10)
+    return start_service_command(working_dir,
+                                 'compute',
+                                 environment_without_settings() | settings_env,
+                                 output)
 
 
 def _run_compute_until_exit(working_dir: Path, settings_env: dict[str, str]) -> StartupResult:
@@ -177,7 +167,7 @@ def _run_compute_until_exit(working_dir: Path, settings_env: dict[str, str]) -> 
     except subprocess.TimeoutExpired:
         return StartupResult(None, '')
     finally:
-        _stop(process)
+        stop_process_group(process)
 
 
 @pytest.fixture
@@ -194,8 +184,9 @@ def compute_state(tmp_path: Annotated[Path, pytest.fixture],
 
 
 @pytest.fixture
-def fake_keycloak(tls: Annotated[TlsMaterial, pytest.fixture]) -> Iterator[FakeKeycloak]:
-    keycloak = FakeKeycloak(tls)
+def mock_keycloak_token_introspection(
+        tls: Annotated[TlsMaterial, pytest.fixture]) -> Iterator[MockKeycloakTokenIntrospection]:
+    keycloak = MockKeycloakTokenIntrospection(tls)
     keycloak.start()
     yield keycloak
     keycloak.close()
@@ -228,7 +219,8 @@ def pinned_certificate(tls: Annotated[TlsMaterial, pytest.fixture],
 def settings_values(
         tls: Annotated[TlsMaterial, pytest.fixture],
         ports: Annotated[Ports, pytest.fixture],
-        fake_keycloak: Annotated[FakeKeycloak, pytest.fixture],
+        mock_keycloak_token_introspection: Annotated[MockKeycloakTokenIntrospection,
+                                                     pytest.fixture],
         pinned_certificate: Annotated[Path, pytest.fixture],
         settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
     return {
@@ -237,7 +229,7 @@ def settings_values(
         'pulsar_host': '127.0.0.1',
         'pulsar_port': str(ports.pulsar),
         'pulsar_client_certificate': str(pinned_certificate),
-        'keycloak_introspection_url': fake_keycloak.url,
+        'keycloak_introspection_url': mock_keycloak_token_introspection.url,
         'keycloak_ca': str(tls.ca),
         'keycloak_issuer': 'https://realm.test',
         'keycloak_audience': 'compute-service',
@@ -267,7 +259,8 @@ def compute_listeners(
         capfd: Annotated[pytest.CaptureFixture[str], pytest.fixture],
         ports: Annotated[Ports, pytest.fixture],
         tls: Annotated[TlsMaterial, pytest.fixture],
-        fake_keycloak: Annotated[FakeKeycloak, pytest.fixture],
+        mock_keycloak_token_introspection: Annotated[MockKeycloakTokenIntrospection,
+                                                     pytest.fixture],
         compute_state: Annotated[Path, pytest.fixture],
         compute_settings: Annotated[ComputeSettings, pytest.fixture]) -> Iterator[ComputeListeners]:
     with bound_to_process_streams(monkeypatch):
@@ -277,7 +270,7 @@ def compute_listeners(
             servers,
             ready=lambda: all(server.started for server in servers),
             description='compute listeners'):
-        yield ComputeListeners(ports, tls, fake_keycloak, compute_state, capfd)
+        yield ComputeListeners(ports, tls, mock_keycloak_token_introspection, compute_state, capfd)
 
 
 def test_token_key_request_and_certified_recryption_share_state(
@@ -554,6 +547,6 @@ def test_command_serves_until_terminated(
             else:
                 pytest.fail('compute command did not serve /info')
     finally:
-        _stop(process)
+        stop_process_group(process)
 
     assert process.returncode == -signal.SIGTERM
