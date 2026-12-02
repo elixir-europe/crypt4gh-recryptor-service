@@ -39,6 +39,34 @@ open a browser, it prints the sign-in URL once to standard output. This URL cont
 state and remains useful only while that sign-in is pending. If standard output goes to a file,
 the file retains the URL.
 
+### Optional Keycloak browser acceptance test
+
+The ordinary test suite does not require Docker or a browser. The opt-in test uses a temporary
+Keycloak 26.1.4 container, a disposable realm and test credentials, Chromium, and both local compute
+listeners. It creates a separate browser certificate database and adds the disposable test CA there.
+The test removes its Keycloak container on exit. It uses a locally supplied Galaxy-origin
+page; it does not run Galaxy.
+
+For this test, use a Linux environment with a working Docker daemon, permission to run Docker,
+`certutil` from the NSS tools, and the system libraries required by Playwright Chromium. The Docker
+daemon must be able to pull `quay.io/keycloak/keycloak:26.1.4`. Install the browser for the pinned
+test-only Playwright version in your own shell:
+
+```sh
+uv run --locked --with playwright==1.51.0 playwright install chromium
+```
+
+Then run:
+
+```sh
+RUN_KEYCLOAK_BROWSER_TEST=1 uv run --locked --with playwright==1.51.0 pytest tests/integration/test_keycloak_browser.py
+```
+
+If a prerequisite is missing, the selected test fails rather than silently skipping. Chromium in
+this test does not establish browser trust or private-network behavior in the supported deployment.
+Test Chrome and Safari on macOS separately and record browser versions, certificate trust, applicable
+private-network permission and preflight results.
+
 ## Setup and run - Compute mode
 
 `crypt4gh-recryptor-service compute`
