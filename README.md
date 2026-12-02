@@ -39,6 +39,29 @@ open a browser, it prints the sign-in URL once to standard output. This URL cont
 state and remains useful only while that sign-in is pending. If standard output goes to a file,
 the file retains the URL.
 
+### Manual production-launch check
+
+This check uses the real `user` command and the browser selected by the operating system. It is
+separate from the headless test below. Run it on the supported host with a configured Keycloak
+public client, registered callback, trusted HTTPS certificates, and an authenticated compute
+listener. Use a test account and synthetic test data.
+
+1. Select Chrome as the default browser and do not configure a `BROWSER` override. Start
+   `crypt4gh-recryptor-service user` in your own shell. Confirm that the service opens the sign-in
+   page in Chrome after the local HTTPS listener starts. A fallback URL printed to standard output
+   is not evidence that the browser opened automatically.
+2. Sign in as the test user. Confirm that the local callback shows `Sign-in complete`. Leave the
+   service running and use the configured Galaxy origin to request recryption of a synthetic header.
+   Confirm that the request succeeds and that the resulting header works for its intended recipient.
+3. Stop the service. Select Safari as the default browser and repeat the check with a fresh service
+   start. Record each browser's version, certificate trust, applicable private-network permission,
+   and preflight result separately. Record failures as failures, not as deployment approval.
+
+Do not record or share sign-in URLs, callback URLs with query parameters, access tokens, codes,
+PKCE state, credentials, private keys, or compute headers. Browser history and terminal capture may
+retain sensitive URLs. This local check does not establish the deployment isolation described in
+the design plan.
+
 ### Optional Keycloak browser acceptance test
 
 The ordinary test suite does not require Docker or a browser. The opt-in test uses a temporary
