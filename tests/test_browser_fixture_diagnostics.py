@@ -3,12 +3,84 @@
 Docker and Keycloak are external to this check, so their process and HTTP boundaries are faked.
 """
 
+from pathlib import Path
+from hashlib import sha256
+import subprocess
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from integration import test_keycloak_browser as browser_test
+
+
+def test_keycloak_starts_with_fixture_files_when_host_bind_mounts_are_unavailable(
+        tmp_path, tls, monkeypatch):
+    """A fake Docker boundary models a daemon that cannot see host bind sources."""
+    files = {}
+    calls = []
+
+    def docker(args, **kwargs):
+        calls.append(args)
+        if args[1] == 'cp':
+            destination = args[3].split(':', 1)[1]
+            source = Path(args[2])
+            if source.stat().st_mode & 0o004:
+                files[destination] = source.read_bytes()
+        return SimpleNamespace(stdout='', stderr='', returncode=0)
+
+    class KeycloakClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def get(self, url):
+            assert files.get('/opt/keycloak/conf/server.pem') == tls.server_certificate.read_bytes()
+            copied_key = files.get('/opt/keycloak/conf/server-key.pem', b'')
+            assert sha256(copied_key).digest() == sha256(tls.server_key.read_bytes()).digest()
+            assert b'recryptor-test' in files.get('/opt/keycloak/data/import/realm.json', b'')
+            return SimpleNamespace(status_code=200,
+                                   json=lambda: {'issuer': 'https://127.0.0.1:12345/realms/'
+                                                           'recryptor-test'})
+
+    monkeypatch.setattr(browser_test.subprocess, 'run', docker)
+    monkeypatch.setattr(browser_test.httpx, 'Client', KeycloakClient)
+
+    with browser_test.keycloak_container(tmp_path, tls, 12345,
+                                         'https://localhost:12346/auth/callback') as issuer:
+        assert issuer == 'https://127.0.0.1:12345/realms/recryptor-test'
+
+    assert any(list(args[1:3]) == ['rm', '--force'] for args in calls)
+
+
+def test_copy_failure_cleans_up_created_keycloak_without_disclosing_output(
+        tmp_path, tls, monkeypatch, capsys):
+    calls = []
+    marker = 'synthetic-secret-from-docker'
+
+    def docker(args, **kwargs):
+        calls.append(args)
+        if args[1] == 'cp':
+            raise subprocess.CalledProcessError(1, args, output=marker, stderr=marker)
+        return SimpleNamespace(stdout='', stderr='', returncode=0)
+
+    monkeypatch.setattr(browser_test.subprocess, 'run', docker)
+
+    with pytest.raises(pytest.fail.Exception) as error:
+        with browser_test.keycloak_container(tmp_path, tls, 12345,
+                                             'https://localhost:12346/auth/callback'):
+            pytest.fail('a failed copy must not start Keycloak')
+
+    captured = capsys.readouterr()
+    assert marker not in str(error.value) + captured.out + captured.err
+    assert error.value.__context__ is None
+    assert any(list(args[1:3]) == ['rm', '--force'] for args in calls)
+    assert not any(args[1] == 'start' for args in calls)
 
 
 def test_interrupted_startup_reports_safe_keycloak_diagnostics_and_cleans_up(

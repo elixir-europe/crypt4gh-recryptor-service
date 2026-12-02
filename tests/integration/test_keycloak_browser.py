@@ -73,9 +73,10 @@ def command(*args: str) -> str:
     try:
         result = subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, timeout=180)
+        return result.stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        pytest.fail(f'{args[0]} command failed; check the documented prerequisites', pytrace=False)
-    return result.stdout.strip()
+        pass
+    pytest.fail(f'{args[0]} command failed; check the documented prerequisites', pytrace=False)
 
 
 def report_keycloak_startup(name: str, discovery: str) -> None:
@@ -104,20 +105,27 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
     realm_file.write_text(json.dumps(realm_import(callback)))
     name = f'recryptor-keycloak-{secrets.token_hex(8)}'
     issuer = f'https://127.0.0.1:{port}/realms/{REALM}'
+    created = False
     started = False
     ready = False
     discovery = 'no discovery response'
     try:
-        command('docker', 'run', '--detach', '--rm', '--name', name,
+        command('docker', 'create', '--rm', '--name', name,
                 '--publish', f'127.0.0.1:{port}:8443',
-                '--volume', f'{tls.server_certificate}:/opt/keycloak/conf/server.pem:ro',
-                '--volume', f'{tls.server_key}:/opt/keycloak/conf/server-key.pem:ro',
-                '--volume', f'{realm_file}:/opt/keycloak/data/import/realm.json:ro',
                 '--env', f'KC_HOSTNAME=https://127.0.0.1:{port}',
                 '--env', 'KC_HTTP_ENABLED=false',
                 '--env', 'KC_HTTPS_CERTIFICATE_FILE=/opt/keycloak/conf/server.pem',
                 '--env', 'KC_HTTPS_CERTIFICATE_KEY_FILE=/opt/keycloak/conf/server-key.pem',
                 IMAGE, 'start-dev', '--import-realm')
+        created = True
+        for source, destination in (
+                (tls.server_certificate, '/opt/keycloak/conf/server.pem'),
+                (tls.server_key, '/opt/keycloak/conf/server-key.pem'),
+                (realm_file, '/opt/keycloak/data/import/realm.json')):
+            # These are disposable test values under pytest's private temporary directory.
+            source.chmod(0o644)
+            command('docker', 'cp', str(source), f'{name}:{destination}')
+        command('docker', 'start', name)
         started = True
         deadline = time.monotonic() + 120
         with httpx.Client(verify=str(tls.ca), trust_env=False, timeout=2) as client:
@@ -140,9 +148,9 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
                 time.sleep(0.5)
         yield issuer
     finally:
-        if started:
+        if created:
             try:
-                if not ready:
+                if started and not ready:
                     report_keycloak_startup(name, discovery)
             finally:
                 command('docker', 'rm', '--force', name)
