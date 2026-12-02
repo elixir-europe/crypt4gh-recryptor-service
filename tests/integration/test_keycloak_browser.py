@@ -10,8 +10,10 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import subprocess
 import sys
+import threading
 import time
 from typing import Iterator
 
@@ -315,6 +317,55 @@ def complete_browser_sign_in(page, sign_in_url: str, callback: str, browser_erro
         pytrace=False)
 
 
+def detect_browser_fallback(stream, fallback: threading.Event) -> None:
+    for line in stream:
+        if b'/protocol/openid-connect/auth?' in line:
+            fallback.set()
+
+
+def confirm_browser_opened(stream, timeout: float) -> bool:
+    if not stream.isatty():
+        return False
+    ready, _, _ = select.select([stream], [], [], timeout)
+    return bool(ready) and stream.readline().strip().lower() == 'y'
+
+
+def wait_for_user_service(client, url: str, process, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        if process.poll() is not None or time.monotonic() >= deadline:
+            pytest.fail('The user service did not become ready', pytrace=False)
+        try:
+            if client.get(f'{url}/info').status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.1)
+
+
+def wait_for_manual_recryption(client, url: str, payload: dict, process,
+                               fallback: threading.Event, timeout: float):
+    deadline = time.monotonic() + timeout
+    while True:
+        if fallback.is_set():
+            pytest.fail('The service could not open the browser automatically', pytrace=False)
+        if process.poll() is not None:
+            pytest.fail('The user service stopped before sign-in completed', pytrace=False)
+        try:
+            response = client.post(url, json=payload)
+        except httpx.HTTPError:
+            response = None
+        if response is None:
+            pytest.fail('The local user service could not be reached', pytrace=False)
+        if response.status_code == 200:
+            return response
+        if response.status_code != 401:
+            pytest.fail(f'User recryption failed with HTTP {response.status_code}', pytrace=False)
+        if time.monotonic() >= deadline:
+            pytest.fail('Sign-in timeout', pytrace=False)
+        time.sleep(0.25)
+
+
 @contextmanager
 def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
                      pulsar_port: int) -> Iterator[str]:
@@ -474,3 +525,76 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                             assert denied.status_code == 401
                         finally:
                             chromium.close()
+
+
+@pytest.mark.skipif(os.environ.get('RUN_KEYCLOAK_MANUAL_BROWSER_TEST') != '1',
+                    reason='set RUN_KEYCLOAK_MANUAL_BROWSER_TEST=1 for interactive test')
+def test_production_browser_launch_with_manual_sign_in(tmp_path, tls, monkeypatch):
+    if not sys.stdin.isatty():
+        pytest.fail('The manual browser test requires a terminal and pytest -s', pytrace=False)
+
+    tls = mkcert_server_tls(tmp_path, tls)
+    keycloak_port = free_port()
+    user_port = free_port(keycloak_port)
+    compute_port = free_port(keycloak_port, user_port)
+    pulsar_port = free_port(keycloak_port, user_port, compute_port)
+    callback = f'https://127.0.0.1:{user_port}/auth/callback'
+    with keycloak_container(tmp_path, tls, keycloak_port, callback) as issuer:
+        with compute_listener(tmp_path, tls, issuer, compute_port, pulsar_port):
+            write_service_state(tmp_path, ServerMode.USER, tls, {
+                'port': user_port, 'compute_host': '127.0.0.1', 'compute_port': compute_port,
+            })
+            settings = {'private_key_passphrase': '', 'keycloak_issuer': issuer,
+                        'keycloak_client_id': PUBLIC_CLIENT, 'keycloak_callback_url': callback,
+                        'keycloak_ca': str(tls.ca), 'compute_ca': str(tls.ca)}
+            with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, settings) as user_settings:
+                asyncio.run(
+                    crypt4gh_generate_keypair(user_settings.user_private_key_path,
+                                              user_settings.user_public_key_path, '', 'test'))
+                public_key = crypt4gh.keys.get_public_key(user_settings.user_public_key_path)
+                session_key = os.urandom(32)
+                payload = {'crypt4gh_header': header_for(public_key, session_key)}
+                environment = environment_without_settings() | as_environment(settings)
+                process = start_service_command(tmp_path, 'user', environment, subprocess.PIPE)
+                fallback = threading.Event()
+                readers = [threading.Thread(target=detect_browser_fallback,
+                                            args=(stream, fallback), daemon=True)
+                           for stream in (process.stdout, process.stderr)]
+                for reader in readers:
+                    reader.start()
+                try:
+                    with tls_client(tls, timeout=2) as client:
+                        url = f'https://127.0.0.1:{user_port}'
+                        wait_for_user_service(client, url, process, timeout=30)
+
+                        print('Did the default browser open automatically? '
+                              'Enter y within 60 seconds:', flush=True)
+                        if not confirm_browser_opened(sys.stdin, 60):
+                            pytest.fail('Automatic browser opening was not confirmed',
+                                        pytrace=False)
+                        print('Sign in with the disposable test account within 180 seconds.',
+                              flush=True)
+                        response = wait_for_manual_recryption(
+                            client, f'{url}/recrypt_header', payload, process, fallback,
+                            timeout=180)
+                        key_id = response.json()['crypt4gh_compute_keypair_id']
+                        job_key = PrivateKey.generate()
+                        with tls_client(tls, tls.client_certificate, tls.client_key) as pulsar:
+                            recrypted = pulsar.post(
+                                f'https://127.0.0.1:{pulsar_port}/recrypt_header_to_job_key',
+                                json={'crypt4gh_header': response.json()['crypt4gh_header'],
+                                      'crypt4gh_compute_keypair_id': key_id,
+                                      'crypt4gh_job_public_key': public_key_pem(job_key)})
+                        assert recrypted.status_code == 200
+                        assert session_keys(recrypted.json()['crypt4gh_header'], job_key) == [
+                            session_key
+                        ]
+                finally:
+                    stop_process_group(process)
+                    for reader in readers:
+                        reader.join(timeout=10)
+                    if any(reader.is_alive() for reader in readers):
+                        pytest.fail('The user service output reader did not stop', pytrace=False)
+                if fallback.is_set():
+                    pytest.fail('The service could not open the browser automatically',
+                                pytrace=False)
