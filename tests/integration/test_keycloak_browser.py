@@ -20,17 +20,23 @@ from crypt4gh_recryptor_service import user_server
 from crypt4gh_recryptor_service.config import ServerMode
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
 import httpx
+from nacl.public import PrivateKey
 import pytest
 
 from crypt4gh_test_data import header_for, public_key_pem, session_keys
-from local_services import (free_port, serving_in_thread, start_service_command,
-                            stop_process_group, tls_client)
-from nacl.public import PrivateKey
-from service_settings import (as_environment, environment_without_settings, loaded_settings,
+from local_services import (free_port,
+                            serving_in_thread,
+                            start_service_command,
+                            stop_process_group,
+                            tls_client)
+from service_settings import (as_environment,
+                              environment_without_settings,
+                              loaded_settings,
                               write_service_state)
 
-pytestmark = pytest.mark.skipif(os.environ.get('RUN_KEYCLOAK_BROWSER_TEST') != '1',
-                                reason='set RUN_KEYCLOAK_BROWSER_TEST=1 to run')
+pytestmark = pytest.mark.skipif(
+    os.environ.get('RUN_KEYCLOAK_BROWSER_TEST') != '1',
+    reason='set RUN_KEYCLOAK_BROWSER_TEST=1 to run')
 
 IMAGE = 'quay.io/keycloak/keycloak:26.1.4'
 REALM = 'recryptor-test'
@@ -44,27 +50,66 @@ GALAXY_ORIGIN = 'https://galaxy.example.org'
 
 def realm_import(callback: str) -> dict:
     return {
-        'realm': REALM, 'enabled': True, 'sslRequired': 'external',
-        'users': [{'username': USERNAME, 'enabled': True, 'emailVerified': True,
-                   'credentials': [{'type': 'password', 'value': PASSWORD, 'temporary': False}]}],
+        'realm':
+            REALM,
+        'enabled':
+            True,
+        'sslRequired':
+            'external',
+        'users': [{
+            'username': USERNAME,
+            'enabled': True,
+            'emailVerified': True,
+            'credentials': [{
+                'type': 'password', 'value': PASSWORD, 'temporary': False
+            }]
+        }],
         'clientScopes': [{
-            'name': 'compute-audience', 'protocol': 'openid-connect',
-            'protocolMappers': [{'name': 'compute-audience', 'protocol': 'openid-connect',
-                                 'protocolMapper': 'oidc-audience-mapper',
-                                 'config': {'included.client.audience': COMPUTE_CLIENT,
-                                            'access.token.claim': 'true',
-                                            'id.token.claim': 'false'}}],
+            'name':
+                'compute-audience',
+            'protocol':
+                'openid-connect',
+            'protocolMappers': [{
+                'name': 'compute-audience',
+                'protocol': 'openid-connect',
+                'protocolMapper': 'oidc-audience-mapper',
+                'config': {
+                    'included.client.audience': COMPUTE_CLIENT,
+                    'access.token.claim': 'true',
+                    'id.token.claim': 'false'
+                }
+            }],
         }],
         'clients': [
-            {'clientId': PUBLIC_CLIENT, 'enabled': True, 'publicClient': True,
-             'standardFlowEnabled': True, 'directAccessGrantsEnabled': False,
-             'redirectUris': [callback], 'webOrigins': [],
-             'attributes': {'pkce.code.challenge.method': 'S256'},
-             'defaultClientScopes': ['web-origins', 'profile', 'email', 'roles',
-                                     'compute-audience']},
-            {'clientId': COMPUTE_CLIENT, 'enabled': True, 'publicClient': False,
-             'secret': CLIENT_SECRET, 'standardFlowEnabled': False,
-             'directAccessGrantsEnabled': False, 'serviceAccountsEnabled': False},
+            {
+                'clientId':
+                    PUBLIC_CLIENT,
+                'enabled':
+                    True,
+                'publicClient':
+                    True,
+                'standardFlowEnabled':
+                    True,
+                'directAccessGrantsEnabled':
+                    False,
+                'redirectUris': [callback],
+                'webOrigins': [],
+                'attributes': {
+                    'pkce.code.challenge.method': 'S256'
+                },
+                'defaultClientScopes': [
+                    'web-origins', 'profile', 'email', 'roles', 'compute-audience'
+                ]
+            },
+            {
+                'clientId': COMPUTE_CLIENT,
+                'enabled': True,
+                'publicClient': False,
+                'secret': CLIENT_SECRET,
+                'standardFlowEnabled': False,
+                'directAccessGrantsEnabled': False,
+                'serviceAccountsEnabled': False
+            },
         ],
     }
 
@@ -76,9 +121,11 @@ def command_label(args: tuple[str, ...]) -> tuple[str, str | None]:
         program += f' {args[1]}'
         if args[1] == 'cp' and len(args) > 3:
             destination = args[3].split(':', 1)[-1]
-            labels = {'/opt/keycloak/conf/server.pem': 'certificate',
-                      '/opt/keycloak/conf/server-key.pem': 'private key',
-                      '/opt/keycloak/data/import/realm.json': 'realm'}
+            labels = {
+                '/opt/keycloak/conf/server.pem': 'certificate',
+                '/opt/keycloak/conf/server-key.pem': 'private key',
+                '/opt/keycloak/data/': 'realm'
+            }
             if destination in labels:
                 program += f' ({labels[destination]})'
                 known_copy_destination = destination
@@ -88,10 +135,10 @@ def command_label(args: tuple[str, ...]) -> tuple[str, str | None]:
 def copy_path_detail(args: tuple[str, ...], destination: str | None, stderr: str) -> str:
     if destination is None or len(args) <= 3:
         return ''
-    if Path(args[2]).is_file():
-        detail = '; local source is a regular file'
+    if Path(args[2]).exists():
+        detail = '; local source exists'
     else:
-        detail = '; local source is not a regular file or is inaccessible'
+        detail = '; local source is missing or inaccessible'
     if str(Path(destination).parent).lower() in stderr:
         detail += '; destination parent mentioned by Docker'
     return detail
@@ -101,8 +148,13 @@ def command(*args: str) -> str:
     program, known_copy_destination = command_label(args)
     print(f'Keycloak fixture: {program} starting', file=sys.stderr, flush=True)
     try:
-        result = subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, timeout=180)
+        result = subprocess.run(
+            args,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=180)
         print(f'Keycloak fixture: {program} complete', file=sys.stderr, flush=True)
         return result.stdout.strip()
     except subprocess.CalledProcessError as error:
@@ -116,16 +168,19 @@ def command(*args: str) -> str:
         detail = 'timed out'
     except OSError:
         detail = 'could not start'
-    pytest.fail(f'{program} command failed ({detail}); check the documented prerequisites',
-                pytrace=False)
+    pytest.fail(
+        f'{program} command failed ({detail}); check the documented prerequisites', pytrace=False)
 
 
 def report_keycloak_startup(name: str, discovery: str) -> None:
     """Report fixed classifications only; container logs can contain secrets."""
     try:
         logs = subprocess.run(['docker', 'logs', '--tail', '100', name],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True, timeout=5, check=False)
+                              stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE,
+                              text=True,
+                              timeout=5,
+                              check=False)
         text = (logs.stdout + logs.stderr).lower()
         if logs.returncode:
             summary = 'container logs unavailable'
@@ -142,8 +197,11 @@ def report_keycloak_startup(name: str, discovery: str) -> None:
 
 @contextmanager
 def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterator[str]:
-    realm_file = tmp_path / 'realm.json'
+    import_dir = tmp_path / 'import'
+    import_dir.mkdir()
+    realm_file = import_dir / 'realm.json'
     realm_file.write_text(json.dumps(realm_import(callback)))
+    realm_file.chmod(0o644)
     name = f'recryptor-keycloak-{secrets.token_hex(8)}'
     issuer = f'https://127.0.0.1:{port}/realms/{REALM}'
     created = False
@@ -151,20 +209,32 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
     ready = False
     discovery = 'no discovery response'
     try:
-        command('docker', 'create', '--rm', '--name', name,
-                '--publish', f'127.0.0.1:{port}:8443',
-                '--env', f'KC_HOSTNAME=https://127.0.0.1:{port}',
-                '--env', 'KC_HTTP_ENABLED=false',
-                '--env', 'KC_HTTPS_CERTIFICATE_FILE=/opt/keycloak/conf/server.pem',
-                '--env', 'KC_HTTPS_CERTIFICATE_KEY_FILE=/opt/keycloak/conf/server-key.pem',
-                IMAGE, 'start-dev', '--import-realm')
+        command('docker',
+                'create',
+                '--rm',
+                '--name',
+                name,
+                '--publish',
+                f'127.0.0.1:{port}:8443',
+                '--env',
+                f'KC_HOSTNAME=https://127.0.0.1:{port}',
+                '--env',
+                'KC_HTTP_ENABLED=false',
+                '--env',
+                'KC_HTTPS_CERTIFICATE_FILE=/opt/keycloak/conf/server.pem',
+                '--env',
+                'KC_HTTPS_CERTIFICATE_KEY_FILE=/opt/keycloak/conf/server-key.pem',
+                IMAGE,
+                'start-dev',
+                '--import-realm')
         created = True
+        # These are disposable test values under pytest's private temporary directory.
+        tls.server_certificate.chmod(0o644)
+        tls.server_key.chmod(0o644)
         for source, destination in (
                 (tls.server_certificate, '/opt/keycloak/conf/server.pem'),
                 (tls.server_key, '/opt/keycloak/conf/server-key.pem'),
-                (realm_file, '/opt/keycloak/data/import/realm.json')):
-            # These are disposable test values under pytest's private temporary directory.
-            source.chmod(0o644)
+                (import_dir, '/opt/keycloak/data/')):
             command('docker', 'cp', str(source), f'{name}:{destination}')
         command('docker', 'start', name)
         started = True
@@ -178,8 +248,10 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
                     if response.status_code == 200:
                         assert response.json()['issuer'] == issuer
                         ready = True
-                        print('Keycloak fixture: Keycloak discovery ready',
-                              file=sys.stderr, flush=True)
+                        print(
+                            'Keycloak fixture: Keycloak discovery ready',
+                            file=sys.stderr,
+                            flush=True)
                         break
                 except httpx.ConnectError:
                     discovery = 'discovery connection error'
@@ -203,8 +275,10 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
                 except pytest.fail.Exception:
                     if not prior_failure:
                         raise
-                    print('Keycloak container cleanup failed; container may remain',
-                          file=sys.stderr, flush=True)
+                    print(
+                        'Keycloak container cleanup failed; container may remain',
+                        file=sys.stderr,
+                        flush=True)
 
 
 def browser_environment(tmp_path: Path, ca: Path) -> dict[str, str]:
@@ -212,8 +286,16 @@ def browser_environment(tmp_path: Path, ca: Path) -> dict[str, str]:
     database = home / '.pki' / 'nssdb'
     database.mkdir(parents=True)
     command('certutil', '-N', '-d', f'sql:{database}', '--empty-password')
-    command('certutil', '-A', '-d', f'sql:{database}', '-n', 'disposable test CA',
-            '-t', 'C,,', '-i', str(ca))
+    command('certutil',
+            '-A',
+            '-d',
+            f'sql:{database}',
+            '-n',
+            'disposable test CA',
+            '-t',
+            'C,,',
+            '-i',
+            str(ca))
     return os.environ | {'HOME': str(home)}
 
 
@@ -223,14 +305,18 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
     write_service_state(tmp_path, ServerMode.COMPUTE, tls, {'port': public_port})
     settings = {
         'private_key_passphrase': 'test-compute-passphrase',
-        'pulsar_host': '127.0.0.1', 'pulsar_port': str(pulsar_port),
+        'pulsar_host': '127.0.0.1',
+        'pulsar_port': str(pulsar_port),
         'pulsar_client_certificate': str(tls.client_certificate),
         'keycloak_introspection_url': f'{issuer}/protocol/openid-connect/token/introspect',
-        'keycloak_ca': str(tls.ca), 'keycloak_issuer': issuer,
-        'keycloak_audience': COMPUTE_CLIENT, 'keycloak_client_id': COMPUTE_CLIENT,
+        'keycloak_ca': str(tls.ca),
+        'keycloak_issuer': issuer,
+        'keycloak_audience': COMPUTE_CLIENT,
+        'keycloak_client_id': COMPUTE_CLIENT,
         'keycloak_client_secret': CLIENT_SECRET,
     }
-    process = start_service_command(tmp_path, 'compute',
+    process = start_service_command(tmp_path,
+                                    'compute',
                                     environment_without_settings() | as_environment(settings),
                                     subprocess.DEVNULL)
     url = f'https://127.0.0.1:{public_port}'
@@ -240,11 +326,12 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
         with tls_client(tls, timeout=2) as client:
             while True:
                 try:
-                    response = client.post(f'{url}/get_compute_key_info', json={
-                        'crypt4gh_user_public_key': public_key_pem(PrivateKey.generate())})
+                    response = client.post(
+                        f'{url}/get_compute_key_info',
+                        json={'crypt4gh_user_public_key': public_key_pem(PrivateKey.generate())})
                     if response.status_code == 401:
-                        print('Keycloak fixture: compute listener ready',
-                              file=sys.stderr, flush=True)
+                        print(
+                            'Keycloak fixture: compute listener ready', file=sys.stderr, flush=True)
                         break
                 except httpx.HTTPError:
                     pass
@@ -270,17 +357,30 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
     callback = f'https://127.0.0.1:{user_port}/auth/callback'
     with keycloak_container(tmp_path, tls, keycloak_port, callback) as issuer:
         with compute_listener(tmp_path, tls, issuer, compute_port, pulsar_port) as compute_url:
-            write_service_state(tmp_path, ServerMode.USER, tls, {
-                'port': user_port, 'compute_host': '127.0.0.1', 'compute_port': compute_port,
-                'allowed_origins': [GALAXY_ORIGIN],
-            })
-            settings = {'private_key_passphrase': '', 'keycloak_issuer': issuer,
-                        'keycloak_client_id': PUBLIC_CLIENT, 'keycloak_callback_url': callback,
-                        'keycloak_ca': str(tls.ca), 'compute_ca': str(tls.ca)}
+            write_service_state(
+                tmp_path,
+                ServerMode.USER,
+                tls,
+                {
+                    'port': user_port,
+                    'compute_host': '127.0.0.1',
+                    'compute_port': compute_port,
+                    'allowed_origins': [GALAXY_ORIGIN],
+                })
+            settings = {
+                'private_key_passphrase': '',
+                'keycloak_issuer': issuer,
+                'keycloak_client_id': PUBLIC_CLIENT,
+                'keycloak_callback_url': callback,
+                'keycloak_ca': str(tls.ca),
+                'compute_ca': str(tls.ca)
+            }
             with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, settings) as user_settings:
                 asyncio.run(
                     crypt4gh_generate_keypair(user_settings.user_private_key_path,
-                                              user_settings.user_public_key_path, '', 'test'))
+                                              user_settings.user_public_key_path,
+                                              '',
+                                              'test'))
                 service = user_server.create_service(user_settings)
                 sign_in_urls = []
 
@@ -288,9 +388,10 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                     sign_in_urls.append(url)
                     return True
 
-                with serving_in_thread(user_server.serve(service, browser), [service.server],
-                                       ready=lambda: bool(sign_in_urls),
-                                       description='user service'):
+                with serving_in_thread(
+                        user_server.serve(service, browser), [service.server],
+                        ready=lambda: bool(sign_in_urls),
+                        description='user service'):
                     with sync_playwright() as playwright:
                         browser_env = browser_environment(tmp_path, tls.ca)
                         chromium = playwright.chromium.launch(env=browser_env)
@@ -303,20 +404,26 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                             page.wait_for_url(callback)
                             assert 'Sign-in complete' in page.locator('body').inner_text()
 
-                            page.route(f'{GALAXY_ORIGIN}/', lambda route: route.fulfill(
-                                status=200, content_type='text/html', body='<html></html>'))
+                            page.route(
+                                f'{GALAXY_ORIGIN}/',
+                                lambda route: route.fulfill(
+                                    status=200, content_type='text/html', body='<html></html>'))
                             page.goto(f'{GALAXY_ORIGIN}/')
                             session_key = os.urandom(32)
                             public_key = crypt4gh.keys.get_public_key(
                                 user_settings.user_public_key_path)
                             payload = {'crypt4gh_header': header_for(public_key, session_key)}
-                            response = page.evaluate("""async ({url, payload}) => {
+                            response = page.evaluate(
+                                """async ({url, payload}) => {
                                 const response = await fetch(url, {method: 'POST',
                                     headers: {'Content-Type': 'application/json'},
                                     body: JSON.stringify(payload)});
                                 return {status: response.status, body: await response.json()};
-                            }""", {'url': f'https://127.0.0.1:{user_port}/recrypt_header',
-                                   'payload': payload})
+                            }""",
+                                {
+                                    'url': f'https://127.0.0.1:{user_port}/recrypt_header',
+                                    'payload': payload
+                                })
                             assert response['status'] == 200
                             key_id = response['body']['crypt4gh_compute_keypair_id']
                             assert key_id
@@ -324,17 +431,21 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                             with tls_client(tls, tls.client_certificate, tls.client_key) as client:
                                 result = client.post(
                                     f'https://127.0.0.1:{pulsar_port}/recrypt_header_to_job_key',
-                                    json={'crypt4gh_header': response['body']['crypt4gh_header'],
-                                          'crypt4gh_compute_keypair_id': key_id,
-                                          'crypt4gh_job_public_key': public_key_pem(job_key)})
+                                    json={
+                                        'crypt4gh_header': response['body']['crypt4gh_header'],
+                                        'crypt4gh_compute_keypair_id': key_id,
+                                        'crypt4gh_job_public_key': public_key_pem(job_key)
+                                    })
                             assert result.status_code == 200
-                            assert session_keys(result.json()['crypt4gh_header'], job_key) == [
-                                session_key
-                            ]
+                            assert session_keys(result.json()['crypt4gh_header'],
+                                                job_key) == [session_key]
                             with tls_client(tls) as client:
-                                denied = client.post(f'{compute_url}/get_compute_key_info', json={
-                                    'crypt4gh_user_public_key':
-                                        user_settings.user_public_key_path.read_text()})
+                                denied = client.post(
+                                    f'{compute_url}/get_compute_key_info',
+                                    json={
+                                        'crypt4gh_user_public_key':
+                                            user_settings.user_public_key_path.read_text()
+                                    })
                             assert denied.status_code == 401
                         finally:
                             chromium.close()

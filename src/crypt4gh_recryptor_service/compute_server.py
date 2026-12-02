@@ -44,7 +44,8 @@ def _trust_pinned_certificate_only(certificate: x509.Certificate,
                                    _config: uvicorn.Config,
                                    default_factory: Callable[[], ssl.SSLContext]) -> ssl.SSLContext:
     context = default_factory()
-    context.load_verify_locations(cadata=certificate.public_bytes(serialization.Encoding.DER))
+    context.load_verify_locations(
+        cadata=certificate.public_bytes(serialization.Encoding.PEM).decode('ascii'))
     # Accept the pinned leaf certificate itself as trust anchor, not its issuing CA.
     context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     return context
