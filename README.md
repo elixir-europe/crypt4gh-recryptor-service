@@ -63,9 +63,9 @@ RUN_KEYCLOAK_BROWSER_TEST=1 uv run --locked --with playwright==1.51.0 pytest tes
 ```
 
 If Keycloak does not become ready, rerun with `pytest -s` in the command above to show the
-fixture's startup diagnostics when the test stops or is interrupted. The diagnostics contain
-fixed classifications, not raw Keycloak logs. The logs may be unavailable if Docker has already
-removed the container.
+fixture's progress and startup diagnostics when the test stops or is interrupted. The output uses
+fixed operation names and classifications, not raw Docker output or Keycloak logs. The logs may be
+unavailable if Docker has already removed the container.
 
 If a prerequisite is missing, the selected test fails rather than silently skipping. Chromium in
 this test does not establish browser trust or private-network behavior in the supported deployment.

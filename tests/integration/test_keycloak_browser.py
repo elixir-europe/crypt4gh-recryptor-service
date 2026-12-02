@@ -69,8 +69,9 @@ def realm_import(callback: str) -> dict:
     }
 
 
-def command(*args: str) -> str:
+def command_label(args: tuple[str, ...]) -> tuple[str, str | None]:
     program = args[0] if args[0] in {'docker', 'certutil'} else 'external command'
+    known_copy_destination = None
     if program == 'docker' and len(args) > 1 and args[1] in {'create', 'cp', 'start', 'rm'}:
         program += f' {args[1]}'
         if args[1] == 'cp' and len(args) > 3:
@@ -80,15 +81,35 @@ def command(*args: str) -> str:
                       '/opt/keycloak/data/import/realm.json': 'realm'}
             if destination in labels:
                 program += f' ({labels[destination]})'
+                known_copy_destination = destination
+    return program, known_copy_destination
+
+
+def copy_path_detail(args: tuple[str, ...], destination: str | None, stderr: str) -> str:
+    if destination is None or len(args) <= 3:
+        return ''
+    if Path(args[2]).is_file():
+        detail = '; local source is a regular file'
+    else:
+        detail = '; local source is not a regular file or is inaccessible'
+    if str(Path(destination).parent).lower() in stderr:
+        detail += '; destination parent mentioned by Docker'
+    return detail
+
+
+def command(*args: str) -> str:
+    program, known_copy_destination = command_label(args)
+    print(f'Keycloak fixture: {program} starting', file=sys.stderr, flush=True)
     try:
         result = subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, timeout=180)
+        print(f'Keycloak fixture: {program} complete', file=sys.stderr, flush=True)
         return result.stdout.strip()
     except subprocess.CalledProcessError as error:
         detail = f'exit status {error.returncode}'
         stderr = error.stderr.lower() if isinstance(error.stderr, str) else ''
         if 'no such file or directory' in stderr or 'could not find the file' in stderr:
-            detail += '; path not found'
+            detail += '; path not found' + copy_path_detail(args, known_copy_destination, stderr)
         elif 'permission denied' in stderr:
             detail += '; permission denied'
     except subprocess.TimeoutExpired:
@@ -147,6 +168,7 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
             command('docker', 'cp', str(source), f'{name}:{destination}')
         command('docker', 'start', name)
         started = True
+        print('Keycloak fixture: waiting for Keycloak discovery', file=sys.stderr, flush=True)
         deadline = time.monotonic() + 120
         with httpx.Client(verify=str(tls.ca), trust_env=False, timeout=2) as client:
             while True:
@@ -156,6 +178,8 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
                     if response.status_code == 200:
                         assert response.json()['issuer'] == issuer
                         ready = True
+                        print('Keycloak fixture: Keycloak discovery ready',
+                              file=sys.stderr, flush=True)
                         break
                 except httpx.ConnectError:
                     discovery = 'discovery connection error'
@@ -211,6 +235,7 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
                                     subprocess.DEVNULL)
     url = f'https://127.0.0.1:{public_port}'
     try:
+        print('Keycloak fixture: waiting for compute listener', file=sys.stderr, flush=True)
         deadline = time.monotonic() + 30
         with tls_client(tls, timeout=2) as client:
             while True:
@@ -218,6 +243,8 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
                     response = client.post(f'{url}/get_compute_key_info', json={
                         'crypt4gh_user_public_key': public_key_pem(PrivateKey.generate())})
                     if response.status_code == 401:
+                        print('Keycloak fixture: compute listener ready',
+                              file=sys.stderr, flush=True)
                         break
                 except httpx.HTTPError:
                     pass
@@ -227,6 +254,7 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
         yield url
     finally:
         stop_process_group(process)
+        print('Keycloak fixture: compute listener stopped', file=sys.stderr, flush=True)
 
 
 def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls, monkeypatch):
