@@ -143,6 +143,34 @@ def serving_in_thread(service: Coroutine[Any, Any, None],
         raise failures[0]
 
 
+@contextmanager
+def without_pytest_capture_handlers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Let services see only the log handlers that a deployment would have.
+
+    pytest attaches its capture handlers to every logger that does not propagate, such as
+    uvicorn's access logger. uvicorn writes access records whenever that logger has a
+    handler, so under pytest it would write records, with request URLs, that a deployment
+    does not write. pytest's handlers still receive every record.
+    """
+    def has_deployment_handlers(logger: logging.Logger) -> bool:
+        current: logging.Logger | None = logger
+        while current is not None:
+            if any(not _is_pytest_handler(handler) for handler in current.handlers):
+                return True
+            if not current.propagate:
+                return False
+            current = current.parent
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(logging.Logger, 'hasHandlers', has_deployment_handlers)
+        yield
+
+
+def _is_pytest_handler(handler: logging.Handler) -> bool:
+    return type(handler).__module__.startswith('_pytest.')
+
+
 class RecordedLogs:
     def __init__(self) -> None:
         self.records: list[logging.LogRecord] = []

@@ -48,7 +48,8 @@ from local_services import (bound_to_process_streams,
                             serving_in_thread,
                             start_service_command,
                             stop_process_group,
-                            tls_client)
+                            tls_client,
+                            without_pytest_capture_handlers)
 from service_settings import (as_environment,
                               environment_without_settings,
                               loaded_settings,
@@ -231,6 +232,19 @@ class UserService(NamedTuple):
     def streams(self) -> tuple[str, str]:
         """Standard output and standard error of the service since the last read."""
         return captured_streams(self.capfd)
+
+    def streams_until(self,
+                      condition: Callable[[str, str], bool],
+                      timeout: float = 5) -> tuple[str, str]:
+        """Read standard output and standard error until condition holds or timeout passes."""
+        output = errors = ''
+        deadline = time.monotonic() + timeout
+        while True:
+            new_output, new_errors = self.streams()
+            output, errors = output + new_output, errors + new_errors
+            if condition(output, errors) or time.monotonic() > deadline:
+                return output, errors
+            time.sleep(0.05)
 
     def service_logs(self) -> str:
         """Log records from the service's threads, without the test's own HTTP client logs."""
@@ -463,7 +477,7 @@ def start_user_service(
     def start() -> Iterator[UserService]:
         url = f'https://127.0.0.1:{port}'
         browser = RecordingBrowser(url, tls, browser_can_open)
-        with recording_logs(monkeypatch) as logs:
+        with recording_logs(monkeypatch) as logs, without_pytest_capture_handlers(monkeypatch):
             with bound_to_process_streams(monkeypatch):
                 service = user_server.create_service(user_settings)
             with serving_in_thread(
@@ -765,10 +779,14 @@ def test_logs_and_responses_omit_sign_in_secrets(user_service: Annotated[UserSer
 def test_with_a_browser_the_sign_in_url_is_not_printed(
         user_service: Annotated[UserService, pytest.fixture]) -> None:
     [url] = user_service.browser.urls
+    state = _query(url)['state']
 
+    # Read after the sign-in, which follows the browser call, so a late print is included.
+    signed_in = user_service.complete_sign_in()
     output, errors = user_service.streams()
 
-    assert _query(url)['state'] not in output + errors
+    assert signed_in.status_code == 200
+    assert state not in output + errors + signed_in.text
 
 
 @pytest.mark.parametrize('browser_can_open', [False])
@@ -777,11 +795,15 @@ def test_without_a_browser_the_sign_in_url_is_printed_once_to_standard_output_on
     [url] = user_service.browser.urls
     state = _query(url)['state']
 
-    output, errors = user_service.streams()
+    # The service prints only after the browser call returns, so wait for the print.
+    printed, errors = user_service.streams_until(lambda output, _: url in output)
     signed_in = user_service.follow_redirect(user_service.keycloak.authorize(url))
+    later_output, later_errors = user_service.streams()
 
+    output = printed + later_output
     assert output.count(url) == 1
-    assert state not in errors
+    assert state not in output.replace(url, '', 1)
+    assert state not in errors + later_errors
     assert state not in user_service.service_logs()
     assert signed_in.status_code == 200
     assert state not in signed_in.text
