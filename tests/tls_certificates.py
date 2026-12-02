@@ -4,7 +4,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 import ipaddress
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Sequence
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 Identity = tuple[rsa.RSAPrivateKey, x509.Certificate]
+LOCAL_NAMES = ('localhost', '127.0.0.1')
 
 
 class CertificateAuthority:
@@ -40,13 +41,18 @@ class CertificateAuthority:
                                         decipher_only=False),
                                     critical=True).sign(self.key, hashes.SHA256()))
 
-    def issue_server(self) -> Identity:
-        return self._issue('localhost', ExtendedKeyUsageOID.SERVER_AUTH)
+    def issue_server(self, names: Sequence[str] = LOCAL_NAMES) -> Identity:
+        return self._issue(names[0], ExtendedKeyUsageOID.SERVER_AUTH, alt_names=names)
 
     def issue_client(self, name: str, *, expired: bool = False) -> Identity:
         return self._issue(name, ExtendedKeyUsageOID.CLIENT_AUTH, expired=expired)
 
-    def _issue(self, name: str, usage: x509.ObjectIdentifier, *, expired: bool = False) -> Identity:
+    def _issue(self,
+               name: str,
+               usage: x509.ObjectIdentifier,
+               *,
+               expired: bool = False,
+               alt_names: Sequence[str] = LOCAL_NAMES) -> Identity:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         now = datetime.now(timezone.utc)
         valid_from = now - (timedelta(days=2) if expired else timedelta(minutes=1))
@@ -61,12 +67,16 @@ class CertificateAuthority:
                     x509.AuthorityKeyIdentifier.from_issuer_public_key(self.key.public_key()),
                     critical=False).add_extension(x509.ExtendedKeyUsage(
                         [usage]), critical=False).add_extension(
-                            x509.SubjectAlternativeName([
-                                x509.DNSName('localhost'),
-                                x509.IPAddress(ipaddress.ip_address('127.0.0.1'))
-                            ]),
+                            x509.SubjectAlternativeName([_general_name(n) for n in alt_names]),
                             critical=False).sign(self.key, hashes.SHA256()))
         return key, certificate
+
+
+def _general_name(name: str) -> x509.GeneralName:
+    try:
+        return x509.IPAddress(ipaddress.ip_address(name))
+    except ValueError:
+        return x509.DNSName(name)
 
 
 def write_identity(directory: Path, name: str, key: rsa.RSAPrivateKey,
