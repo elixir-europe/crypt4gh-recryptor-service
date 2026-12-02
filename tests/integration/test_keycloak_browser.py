@@ -51,12 +51,9 @@ GALAXY_ORIGIN = 'https://galaxy.example.org'
 
 def realm_import(callback: str) -> dict:
     return {
-        'realm':
-            REALM,
-        'enabled':
-            True,
-        'sslRequired':
-            'external',
+        'realm': REALM,
+        'enabled': True,
+        'sslRequired': 'external',
         'users': [{
             'username': USERNAME,
             'enabled': True,
@@ -69,10 +66,8 @@ def realm_import(callback: str) -> dict:
             }]
         }],
         'clientScopes': [{
-            'name':
-                'compute-audience',
-            'protocol':
-                'openid-connect',
+            'name': 'compute-audience',
+            'protocol': 'openid-connect',
             'protocolMappers': [{
                 'name': 'compute-audience',
                 'protocol': 'openid-connect',
@@ -86,16 +81,11 @@ def realm_import(callback: str) -> dict:
         }],
         'clients': [
             {
-                'clientId':
-                    PUBLIC_CLIENT,
-                'enabled':
-                    True,
-                'publicClient':
-                    True,
-                'standardFlowEnabled':
-                    True,
-                'directAccessGrantsEnabled':
-                    False,
+                'clientId': PUBLIC_CLIENT,
+                'enabled': True,
+                'publicClient': True,
+                'standardFlowEnabled': True,
+                'directAccessGrantsEnabled': False,
                 'redirectUris': [callback],
                 'webOrigins': [],
                 'attributes': {
