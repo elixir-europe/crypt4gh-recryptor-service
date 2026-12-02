@@ -93,6 +93,7 @@ class MockKeycloakAuthorizationCodeFlow(HttpsTestServer):
     def __init__(self, tls: TlsMaterial, token_lifetime: int, identity: Identity | None) -> None:
         super().__init__(tls, identity)
         self.token_lifetime = token_lifetime
+        self.exchange_delay = 0.0
         self.reject_exchange = False
         self.pending_codes: dict[str, dict[str, str]] = {}
         self.issued_codes: list[str] = []
@@ -113,6 +114,7 @@ class MockKeycloakAuthorizationCodeFlow(HttpsTestServer):
 
     def handle_post(self, path: str, headers: Message, body: bytes) -> tuple[int, bytes]:
         self.token_requests += 1
+        time.sleep(self.exchange_delay)
         form = _single_values(body.decode())
         self.verifiers.append(form.get('code_verifier', ''))
         authorization = self.pending_codes.pop(form.get('code', ''), None)
@@ -594,6 +596,18 @@ def test_signed_in_recryption_sends_token_only_to_compute(
     assert ACCESS_TOKEN not in response.text
 
 
+@pytest.mark.parametrize('settings_overrides', [{'private_key_passphrase': USER_KEY_PASSPHRASE}])
+def test_unencrypted_user_key_works_with_configured_passphrase(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
+    assert user_service.complete_sign_in().status_code == 200
+    session_key = os.urandom(32)
+
+    response = user_service.recrypt(session_key)
+
+    assert response.status_code == 200
+    assert _recrypted_session_keys(response, user_service.compute.private_key) == [session_key]
+
+
 def test_later_requests_reuse_the_sign_in(
         user_service: Annotated[UserService, pytest.fixture]) -> None:
     user_service.complete_sign_in()
@@ -619,6 +633,18 @@ def test_expired_sign_in_is_refused_without_contacting_compute_or_signing_in_aga
     assert len(user_service.browser.urls) == 1
     assert user_service.keycloak.token_requests == 1
     assert len(user_service.compute.authorizations) == 1
+
+
+@pytest.mark.parametrize('token_lifetime', [1])
+def test_expiry_accounts_for_time_spent_exchanging_code(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
+    user_service.keycloak.exchange_delay = 1.2
+    assert user_service.complete_sign_in().status_code == 200
+
+    response = user_service.recrypt()
+
+    assert response.status_code == 401
+    assert user_service.compute.authorizations == []
 
 
 def test_restart_starts_a_new_sign_in_and_forgets_the_token(

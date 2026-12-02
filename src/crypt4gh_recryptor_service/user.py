@@ -6,24 +6,35 @@ from crypt4gh_recryptor_service.crypt import crypt4gh_recrypt_header
 from crypt4gh_recryptor_service.exchange import fetch_compute_key_info
 from crypt4gh_recryptor_service.models import UserRecryptParams, UserRecryptResponse
 from crypt4gh_recryptor_service.storage import HashedStrFile, header_file_from_payload
-from fastapi import Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 configure_user_cors(app, get_user_settings().allowed_origins)
+router = APIRouter()
 
 
-@app.get('/info')
+def require_user_sign_in(request: Request) -> str:
+    sign_in = getattr(request.app.state, 'sign_in', None)
+    token = sign_in.valid_token() if sign_in else None
+    if not token:
+        raise HTTPException(status_code=401, detail='Sign-in required')
+    return token
+
+
+@router.get('/info')
 async def info(settings: Annotated[UserSettings, Depends(get_user_settings)]) -> dict:
     return common_info(settings)
 
 
-@app.post('/recrypt_header')
+@router.post('/recrypt_header')
 async def recrypt_header(params: UserRecryptParams,
                          settings: Annotated[UserSettings, Depends(get_user_settings)],
-                         request: Request) -> UserRecryptResponse:
+                         request: Request,
+                         token: Annotated[str, Depends(require_user_sign_in)]
+                         ) -> UserRecryptResponse:
 
     in_header_file = header_file_from_payload(settings, params.header)
 
-    key_info = await fetch_compute_key_info(request, settings)
+    key_info = await fetch_compute_key_info(request, settings, token)
 
     compute_public_key_file = HashedStrFile(
         settings.compute_keys_dir,
@@ -43,3 +54,6 @@ async def recrypt_header(params: UserRecryptParams,
         compute_keypair_id=key_info.compute_keypair_id,  # type: ignore
         compute_keypair_expiration_date=key_info.compute_keypair_expiration_date,  # type: ignore
     )
+
+
+app.include_router(router)
