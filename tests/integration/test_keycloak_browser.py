@@ -60,6 +60,9 @@ def realm_import(callback: str) -> dict:
         'users': [{
             'username': USERNAME,
             'enabled': True,
+            'email': 'test-user@example.org',
+            'firstName': 'Test',
+            'lastName': 'User',
             'emailVerified': True,
             'credentials': [{
                 'type': 'password', 'value': PASSWORD, 'temporary': False
@@ -286,27 +289,40 @@ def mkcert_server_tls(tmp_path: Path, tls):
     ca_dir = Path(command('mkcert', '-CAROOT'))
     ca = ca_dir / 'rootCA.pem'
     if not ca.is_file() or not (ca_dir / 'rootCA-key.pem').is_file():
-        pytest.fail('An existing mkcert CA certificate and signing key are required; '
-                    'set up mkcert trust in your own shell before running this test', pytrace=False)
+        pytest.fail(
+            'An existing mkcert CA certificate and signing key are required; '
+            'set up mkcert trust in your own shell before running this test',
+            pytrace=False)
     certificate = tmp_path / 'mkcert-server.pem'
     key = tmp_path / 'mkcert-server-key.pem'
-    command('mkcert', '-cert-file', str(certificate), '-key-file', str(key),
-            'localhost', '127.0.0.1')
+    command('mkcert',
+            '-cert-file',
+            str(certificate),
+            '-key-file',
+            str(key),
+            'localhost',
+            '127.0.0.1')
     return tls._replace(ca=ca, server_certificate=certificate, server_key=key)
 
 
 def complete_browser_sign_in(page, sign_in_url: str, callback: str, browser_error: type[Exception]):
+    stage = 'opening the sign-in page'
     try:
         page.goto(sign_in_url)
+        stage = 'entering credentials'
         page.locator('#username').fill(USERNAME)
         page.locator('#password').fill(PASSWORD)
+        stage = 'submitting credentials'
         page.locator('#kc-login').click()
-        page.wait_for_url(callback)
+        stage = 'waiting for the callback'
+        page.wait_for_url(f'{callback}?*')
+        stage = 'reading the callback page'
         return page.locator('body').inner_text()
     except browser_error:
         pass
-    pytest.fail('Browser sign-in failed; check browser trust and Keycloak availability',
-                pytrace=False)
+    pytest.fail(
+        f'Browser sign-in failed while {stage}; check browser trust and Keycloak availability',
+        pytrace=False)
 
 
 @contextmanager
@@ -356,7 +372,8 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
 
 def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls, monkeypatch):
     try:
-        from playwright.sync_api import Error as PlaywrightError, sync_playwright
+        from playwright.sync_api import Error as PlaywrightError
+        from playwright.sync_api import sync_playwright
     except ImportError:
         pytest.fail('Install Playwright and Chromium as documented before selecting this test')
 
@@ -411,12 +428,14 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                             untrusted = HttpsTestServer(untrusted_tls)
                             untrusted.start()
                             try:
-                                with pytest.raises(PlaywrightError,
-                                                   match='ERR_CERT_AUTHORITY_INVALID'):
+                                with pytest.raises(
+                                        PlaywrightError, match='ERR_CERT_AUTHORITY_INVALID'):
                                     page.goto(untrusted.base_url)
                             finally:
                                 untrusted.close()
-                            result = complete_browser_sign_in(page, sign_in_urls[0], callback,
+                            result = complete_browser_sign_in(page,
+                                                              sign_in_urls[0],
+                                                              callback,
                                                               PlaywrightError)
                             assert 'Sign-in complete' in result
 
