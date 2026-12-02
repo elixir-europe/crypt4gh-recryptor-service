@@ -46,6 +46,9 @@ separate from the headless test below. Run it on the supported host with a confi
 public client, registered callback, trusted HTTPS certificates, and an authenticated compute
 listener. Use a test account and synthetic test data.
 
+The `user` command runs `mkcert -install` when HTTPS is enabled. This can change the host's trust
+stores or request permission. Run the check only if you accept those effects.
+
 1. Select Chrome as the default browser and do not configure a `BROWSER` override. Start
    `crypt4gh-recryptor-service user` in your own shell. Confirm that the service opens the sign-in
    page in Chrome after the local HTTPS listener starts. A fallback URL printed to standard output
