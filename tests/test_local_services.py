@@ -6,10 +6,11 @@ import logging.config
 import threading
 import time
 
+from _pytest.logging import LogCaptureHandler
 import pytest
 from uvicorn.config import LOGGING_CONFIG
 
-from local_services import recording_logs, serving_in_thread
+from local_services import recording_logs, serving_in_thread, without_pytest_capture_handlers
 
 MARKER = 'synthetic-log-marker'
 
@@ -82,3 +83,20 @@ def test_log_text_outside_a_thread_keeps_records_from_other_threads(
     text = logs.text_outside(threading.current_thread())
     assert f'service thread {MARKER}' in text
     assert f'test thread {MARKER}' not in text
+
+
+def test_hidden_pytest_capture_handlers_do_not_count_as_service_log_handlers(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # pytest attaches capture handlers to loggers that do not propagate, such as uvicorn's
+    # access logger. uvicorn then writes access records that a deployment would not write.
+    access_logger = logging.getLogger('test_local_services.access')
+    monkeypatch.setattr(access_logger, 'propagate', False)
+    monkeypatch.setattr(access_logger, 'handlers', [LogCaptureHandler()])
+
+    with without_pytest_capture_handlers(monkeypatch):
+        seen_with_only_pytest_handlers = access_logger.hasHandlers()
+        access_logger.addHandler(logging.StreamHandler())
+        seen_with_a_deployment_handler = access_logger.hasHandlers()
+
+    assert not seen_with_only_pytest_handlers
+    assert seen_with_a_deployment_handler
