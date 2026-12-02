@@ -173,6 +173,11 @@ class UserSettings(Settings):
     user_private_key: str = DEFAULT_USER_PRIVATE_KEY_FILE
     user_public_key: str = DEFAULT_USER_PUBLIC_KEY_FILE
     allowed_origins: list[str] = Field(default_factory=list)
+    keycloak_issuer: str = ''
+    keycloak_client_id: str = ''
+    keycloak_callback_url: str = ''
+    keycloak_ca: str = ''
+    compute_ca: str = ''
 
     @field_validator('allowed_origins')
     @classmethod

@@ -24,7 +24,19 @@ Origins must include the scheme and optional port, with no trailing slash or pat
 rejected. The default is an empty list, which disables cross-origin browser access until an origin is
 configured.
 
+Configure `keycloak_issuer`, `keycloak_client_id`, and `keycloak_callback_url` for the public
+Keycloak client. The callback must use HTTPS and match the registered URI. Set these values in
+`c4gh_recryptor_user/c4gh_config.yml`, `.env`, or environment variables with the
+`C4GH_RECRYPTOR_` prefix. Optional `keycloak_ca` and `compute_ca` settings name CA bundle files;
+without them, the service uses system CAs. Keep `use_https` enabled.
+
 `crypt4gh-recryptor-service user`
+
+The service opens a browser after its HTTPS listener starts. Sign in to Keycloak to enable
+recryption. Restart the service to sign in again after the token expires. If the service cannot
+open a browser, it prints the sign-in URL once to standard output. This URL contains the PKCE
+state and remains useful only while that sign-in is pending. If standard output goes to a file,
+the file retains the URL.
 
 ## Setup and run - Compute mode
 

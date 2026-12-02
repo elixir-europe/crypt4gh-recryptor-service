@@ -57,6 +57,15 @@ def _setup_and_run(server_mode: ServerMode) -> None:
             if not key_path.exists():
                 raise ValueError(f'User key file "{key_path}" is missing!')
 
+        from crypt4gh_recryptor_service import user_server
+        try:
+            service = user_server.create_service(settings)
+        except ValidationError as error:
+            typer.echo(f'Invalid user configuration: {error}', err=True)
+            raise typer.Exit(code=1) from None
+        asyncio.run(user_server.serve(service))
+        return
+
     run_in_subprocess(
         f'uvicorn --host {settings.host} --port {settings.port} '
         f'{uvicorn_ssl_options}{"--reload " if settings.dev_mode else "--workers 4 "}'
