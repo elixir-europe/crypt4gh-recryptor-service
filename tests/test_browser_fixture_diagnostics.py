@@ -5,13 +5,112 @@ Docker and Keycloak are external to this check, so their process and HTTP bounda
 
 from pathlib import Path
 from hashlib import sha256
+import io
 import subprocess
+import threading
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from integration import test_keycloak_browser as browser_test
+
+
+def test_fallback_detection_does_not_print_sign_in_url(capsys):
+    secret = b'synthetic-state'
+    output = io.BytesIO(b'https://keycloak.test/protocol/openid-connect/auth?state=' +
+                        secret + b'\n')
+    fallback = threading.Event()
+
+    browser_test.detect_browser_fallback(output, fallback)
+
+    assert fallback.is_set()
+    captured = capsys.readouterr()
+    assert secret.decode() not in captured.out + captured.err
+
+
+@pytest.mark.parametrize('answer,ready,expected', [
+    ('y\n', True, True), ('n\n', True, False), ('', False, False),
+])
+def test_browser_confirmation_is_bounded_and_requires_yes(monkeypatch, answer, ready, expected):
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    terminal = Terminal(answer)
+    monkeypatch.setattr(browser_test.select, 'select',
+                        lambda *args: ([terminal] if ready else [], [], []))
+    assert browser_test.confirm_browser_opened(terminal, 1) is expected
+
+
+def test_browser_confirmation_rejects_non_interactive_input():
+    assert not browser_test.confirm_browser_opened(io.StringIO('y\n'), 1)
+
+
+def test_user_service_readiness_is_bounded():
+    class Client:
+        def get(self, url):
+            return SimpleNamespace(status_code=200)
+
+    browser_test.wait_for_user_service(Client(), 'https://test.invalid',
+                                       SimpleNamespace(poll=lambda: None), timeout=1)
+    with pytest.raises(pytest.fail.Exception):
+        browser_test.wait_for_user_service(Client(), 'https://test.invalid',
+                                           SimpleNamespace(poll=lambda: 1), timeout=1)
+
+
+def test_manual_recryption_waits_for_sign_in_and_rejects_fallback():
+    class Client:
+        def __init__(self):
+            self.statuses = iter([401, 200])
+
+        def post(self, url, json):
+            return SimpleNamespace(status_code=next(self.statuses))
+
+    process = SimpleNamespace(poll=lambda: None)
+    fallback = threading.Event()
+    response = browser_test.wait_for_manual_recryption(
+        Client(), 'https://test.invalid/recrypt_header', {'crypt4gh_header': 'synthetic'},
+        process, fallback, timeout=1)
+    assert response.status_code == 200
+
+    fallback.set()
+    with pytest.raises(pytest.fail.Exception):
+        browser_test.wait_for_manual_recryption(
+            Client(), 'https://test.invalid/recrypt_header', {'crypt4gh_header': 'synthetic'},
+            process, fallback, timeout=1)
+
+
+def test_manual_recryption_fails_on_timeout_without_exposing_payload():
+    class Client:
+        def post(self, url, json):
+            return SimpleNamespace(status_code=401, text='synthetic-sensitive-response')
+
+    with pytest.raises(pytest.fail.Exception) as error:
+        browser_test.wait_for_manual_recryption(
+            Client(), 'https://test.invalid/recrypt_header',
+            {'crypt4gh_header': 'synthetic-secret'},
+            SimpleNamespace(poll=lambda: None), threading.Event(), timeout=0)
+
+    assert 'timeout' in str(error.value).lower()
+    assert 'synthetic-secret' not in str(error.value)
+    assert 'synthetic-sensitive-response' not in str(error.value)
+
+
+def test_manual_recryption_connection_error_does_not_leak_exception():
+    class Client:
+        def post(self, url, json):
+            raise httpx.ConnectError('synthetic-sensitive-detail')
+
+    with pytest.raises(pytest.fail.Exception) as error:
+        browser_test.wait_for_manual_recryption(
+            Client(), 'https://test.invalid/recrypt_header',
+            {'crypt4gh_header': 'synthetic-secret'},
+            SimpleNamespace(poll=lambda: None), threading.Event(), timeout=1)
+
+    assert 'synthetic-sensitive-detail' not in str(error.value)
+    assert 'synthetic-secret' not in str(error.value)
+    assert error.value.__context__ is None
 
 
 def test_browser_sign_in_failure_does_not_disclose_authorization_url():
