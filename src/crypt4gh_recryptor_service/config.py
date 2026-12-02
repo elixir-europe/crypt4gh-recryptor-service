@@ -302,5 +302,12 @@ def setup_files(server_mode: ServerMode) -> None:
 
     settings = get_settings(server_mode).model_dump()
 
+    # Keep only an explicitly configured YAML secret; never persist an environment override.
+    if server_mode == ServerMode.COMPUTE:
+        with open(yml_config_file_path) as f:
+            existing = yaml.safe_load(f) or {}
+        if 'keycloak_client_secret' in existing:
+            settings['keycloak_client_secret'] = existing['keycloak_client_secret']
+
     with open(yml_config_file_path, 'w') as f:
         yaml.safe_dump(settings, f)
