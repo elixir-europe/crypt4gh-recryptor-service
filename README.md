@@ -44,7 +44,8 @@ the file retains the URL.
 The ordinary test suite does not require Docker or a browser. The opt-in test uses a temporary
 Keycloak 26.1.4 container, a disposable realm and test credentials, Chromium, and both local compute
 listeners. It uses a locally supplied Galaxy-origin page; it does not run Galaxy. The test removes
-its Keycloak container on exit.
+its Keycloak container on exit. Playwright runs Chromium headlessly and signs in automatically with
+the disposable credentials, so no browser window opens and no sign-in URL is printed.
 
 For this test on macOS or Linux, install `mkcert` and set up its local CA in the browser's trust
 store in your own shell before running the test. The test requires the existing `mkcert` CA
