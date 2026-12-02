@@ -14,6 +14,27 @@ import pytest
 from integration import test_keycloak_browser as browser_test
 
 
+@pytest.mark.parametrize('operation', ['create', 'cp', 'start', 'rm'])
+def test_docker_failure_names_operation_without_disclosing_output(monkeypatch, operation):
+    marker = 'synthetic-sensitive-docker-output'
+
+    def docker(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args, output=marker,
+                                            stderr=f'No such file or directory: {marker}')
+
+    monkeypatch.setattr(browser_test.subprocess, 'run', docker)
+
+    with pytest.raises(pytest.fail.Exception) as error:
+        browser_test.command('docker', operation, marker)
+
+    message = str(error.value)
+    assert f'docker {operation}' in message
+    assert 'exit status 1' in message
+    assert 'path not found' in message
+    assert marker not in message
+    assert error.value.__context__ is None
+
+
 def test_keycloak_starts_with_fixture_files_when_host_bind_mounts_are_unavailable(
         tmp_path, tls, monkeypatch):
     """A fake Docker boundary models a daemon that cannot see host bind sources."""
@@ -81,6 +102,44 @@ def test_copy_failure_cleans_up_created_keycloak_without_disclosing_output(
     assert error.value.__context__ is None
     assert any(list(args[1:3]) == ['rm', '--force'] for args in calls)
     assert not any(args[1] == 'start' for args in calls)
+
+
+def test_cleanup_failure_does_not_hide_copy_failure(tmp_path, tls, monkeypatch, capsys):
+    marker = 'synthetic-sensitive-output'
+
+    def docker(args, **kwargs):
+        if args[1] in {'cp', 'rm'}:
+            raise subprocess.CalledProcessError(1, args, stderr=marker)
+        return SimpleNamespace(stdout='', stderr='', returncode=0)
+
+    monkeypatch.setattr(browser_test.subprocess, 'run', docker)
+
+    with pytest.raises(pytest.fail.Exception) as error:
+        with browser_test.keycloak_container(tmp_path, tls, 12345,
+                                             'https://localhost:12346/auth/callback'):
+            pytest.fail('a failed copy must not start Keycloak')
+
+    captured = capsys.readouterr()
+    assert 'docker cp' in str(error.value)
+    assert 'cleanup failed' in captured.err.lower()
+    assert marker not in str(error.value) + captured.out + captured.err
+
+
+def test_realm_copy_failure_identifies_input_without_exposing_paths(tmp_path, tls, monkeypatch):
+    def docker(args, **kwargs):
+        if args[1] == 'cp' and args[3].endswith('/realm.json'):
+            raise subprocess.CalledProcessError(1, args, stderr='Could not find the file')
+        return SimpleNamespace(stdout='', stderr='', returncode=0)
+
+    monkeypatch.setattr(browser_test.subprocess, 'run', docker)
+
+    with pytest.raises(pytest.fail.Exception) as error:
+        with browser_test.keycloak_container(tmp_path, tls, 12345,
+                                             'https://localhost:12346/auth/callback'):
+            pytest.fail('a failed copy must not start Keycloak')
+
+    assert 'realm' in str(error.value).lower()
+    assert str(tmp_path) not in str(error.value)
 
 
 def test_interrupted_startup_reports_safe_keycloak_diagnostics_and_cleans_up(

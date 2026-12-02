@@ -70,13 +70,33 @@ def realm_import(callback: str) -> dict:
 
 
 def command(*args: str) -> str:
+    program = args[0] if args[0] in {'docker', 'certutil'} else 'external command'
+    if program == 'docker' and len(args) > 1 and args[1] in {'create', 'cp', 'start', 'rm'}:
+        program += f' {args[1]}'
+        if args[1] == 'cp' and len(args) > 3:
+            destination = args[3].split(':', 1)[-1]
+            labels = {'/opt/keycloak/conf/server.pem': 'certificate',
+                      '/opt/keycloak/conf/server-key.pem': 'private key',
+                      '/opt/keycloak/data/import/realm.json': 'realm'}
+            if destination in labels:
+                program += f' ({labels[destination]})'
     try:
         result = subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, timeout=180)
         return result.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        pass
-    pytest.fail(f'{args[0]} command failed; check the documented prerequisites', pytrace=False)
+    except subprocess.CalledProcessError as error:
+        detail = f'exit status {error.returncode}'
+        stderr = error.stderr.lower() if isinstance(error.stderr, str) else ''
+        if 'no such file or directory' in stderr or 'could not find the file' in stderr:
+            detail += '; path not found'
+        elif 'permission denied' in stderr:
+            detail += '; permission denied'
+    except subprocess.TimeoutExpired:
+        detail = 'timed out'
+    except OSError:
+        detail = 'could not start'
+    pytest.fail(f'{program} command failed ({detail}); check the documented prerequisites',
+                pytrace=False)
 
 
 def report_keycloak_startup(name: str, discovery: str) -> None:
@@ -149,11 +169,18 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
         yield issuer
     finally:
         if created:
+            prior_failure = sys.exc_info()[0] is not None
             try:
                 if started and not ready:
                     report_keycloak_startup(name, discovery)
             finally:
-                command('docker', 'rm', '--force', name)
+                try:
+                    command('docker', 'rm', '--force', name)
+                except pytest.fail.Exception:
+                    if not prior_failure:
+                        raise
+                    print('Keycloak container cleanup failed; container may remain',
+                          file=sys.stderr, flush=True)
 
 
 def browser_environment(tmp_path: Path, ca: Path) -> dict[str, str]:
