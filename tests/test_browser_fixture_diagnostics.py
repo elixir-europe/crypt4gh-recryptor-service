@@ -14,6 +14,78 @@ import pytest
 from integration import test_keycloak_browser as browser_test
 
 
+def test_browser_sign_in_failure_does_not_disclose_authorization_url():
+    secret = 'synthetic-sign-in-state'
+
+    class BrowserPage:
+        def goto(self, url):
+            raise RuntimeError(f'failed to open {url}')
+
+    with pytest.raises(pytest.fail.Exception) as error:
+        browser_test.complete_browser_sign_in(
+            BrowserPage(), f'https://example.test/?state={secret}',
+            'https://localhost/auth/callback', RuntimeError)
+
+    assert secret not in str(error.value)
+    assert error.value.__context__ is None
+
+
+@pytest.mark.parametrize('missing', ['certificate', 'signing-key'])
+def test_mkcert_requires_existing_ca_before_generating_test_certificate(
+        tmp_path, tls, monkeypatch, missing):
+    calls = []
+    ca_dir = tmp_path / 'mkcert-ca'
+    ca_dir.mkdir()
+    if missing != 'certificate':
+        (ca_dir / 'rootCA.pem').write_text('test CA certificate')
+    if missing != 'signing-key':
+        (ca_dir / 'rootCA-key.pem').write_text('synthetic CA private key')
+
+    def mkcert(*args):
+        calls.append(args)
+        return str(ca_dir)
+
+    monkeypatch.setattr(browser_test, 'command', mkcert)
+
+    with pytest.raises(pytest.fail.Exception) as error:
+        browser_test.mkcert_server_tls(tmp_path, tls)
+
+    assert 'CA' in str(error.value)
+    assert calls == [('mkcert', '-CAROOT')]
+    assert (ca_dir / 'rootCA.pem').exists() == (missing != 'certificate')
+    assert (ca_dir / 'rootCA-key.pem').exists() == (missing != 'signing-key')
+
+
+def test_mkcert_generates_disposable_server_identity_from_existing_ca(tmp_path, tls, monkeypatch):
+    ca_dir = tmp_path / 'mkcert-ca'
+    ca_dir.mkdir()
+    ca = ca_dir / 'rootCA.pem'
+    ca.write_text('test CA certificate')
+    (ca_dir / 'rootCA-key.pem').write_text('synthetic CA private key')
+    calls = []
+
+    def mkcert(*args):
+        calls.append(args)
+        if args[1] == '-CAROOT':
+            return str(ca_dir)
+        Path(args[args.index('-cert-file') + 1]).write_bytes(b'test server certificate')
+        Path(args[args.index('-key-file') + 1]).write_bytes(b'test server private key')
+        return ''
+
+    monkeypatch.setattr(browser_test, 'command', mkcert)
+
+    result = browser_test.mkcert_server_tls(tmp_path, tls)
+
+    assert result.ca == ca
+    assert result.server_certificate.read_bytes() == b'test server certificate'
+    assert result.server_key.read_bytes() == b'test server private key'
+    assert result.client_certificate == tls.client_certificate
+    assert result.client_key == tls.client_key
+    assert len(calls) == 2
+    assert calls[1][-2:] == ('localhost', '127.0.0.1')
+    assert all('-install' not in call for call in calls)
+
+
 def test_successful_docker_steps_report_progress_without_exposing_arguments(monkeypatch, capsys):
     marker = 'synthetic-sensitive-argument'
 
@@ -87,7 +159,9 @@ def test_keycloak_starts_with_fixture_files_when_host_bind_mounts_are_unavailabl
         if args[1] == 'cp':
             destination = args[3].split(':', 1)[1]
             source = Path(args[2])
-            if source.stat().st_mode & 0o004:
+            if source.is_dir():
+                files[f'{destination}import/realm.json'] = (source / 'realm.json').read_bytes()
+            elif source.stat().st_mode & 0o004:
                 files[destination] = source.read_bytes()
         return SimpleNamespace(stdout='', stderr='', returncode=0)
 
@@ -173,7 +247,7 @@ def test_realm_copy_failure_identifies_input_without_exposing_paths(tmp_path, tl
     marker = 'synthetic-sensitive-docker-output'
 
     def docker(args, **kwargs):
-        if args[1] == 'cp' and args[3].endswith('/realm.json'):
+        if args[1] == 'cp' and args[3].endswith('/opt/keycloak/data/'):
             raise subprocess.CalledProcessError(
                 1, args, stderr=f'Could not find the file /opt/keycloak/data/import: {marker}')
         return SimpleNamespace(stdout='', stderr='', returncode=0)
@@ -186,7 +260,7 @@ def test_realm_copy_failure_identifies_input_without_exposing_paths(tmp_path, tl
             pytest.fail('a failed copy must not start Keycloak')
 
     assert 'realm' in str(error.value).lower()
-    assert 'local source is a regular file' in str(error.value).lower()
+    assert 'local source exists' in str(error.value).lower()
     assert 'destination parent mentioned' in str(error.value).lower()
     assert marker not in str(error.value)
     assert str(tmp_path) not in str(error.value)

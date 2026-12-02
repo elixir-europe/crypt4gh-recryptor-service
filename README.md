@@ -43,14 +43,20 @@ the file retains the URL.
 
 The ordinary test suite does not require Docker or a browser. The opt-in test uses a temporary
 Keycloak 26.1.4 container, a disposable realm and test credentials, Chromium, and both local compute
-listeners. It creates a separate browser certificate database and adds the disposable test CA there.
-The test removes its Keycloak container on exit. It uses a locally supplied Galaxy-origin
-page; it does not run Galaxy.
+listeners. It uses a locally supplied Galaxy-origin page; it does not run Galaxy. The test removes
+its Keycloak container on exit.
 
-For this test, use a Linux environment with a working Docker daemon, permission to run Docker,
-`certutil` from the NSS tools, and the system libraries required by Playwright Chromium. The Docker
-daemon must be able to pull `quay.io/keycloak/keycloak:26.1.4`. Install the browser for the pinned
-test-only Playwright version in your own shell:
+For this test on macOS or Linux, install `mkcert` and set up its local CA in the browser's trust
+store in your own shell before running the test. The test requires the existing `mkcert` CA
+certificate and its signing private key. It uses them to create a disposable localhost server
+certificate and a new server private key; it does not install or change trust. It never copies the
+CA private key into the container. Protect that key: it can sign certificates trusted by your
+machine. The separate Crypt4GH user key is generated for the test.
+
+Use a working Docker daemon, permission to run Docker, and the system libraries required by
+Playwright Chromium. The Docker daemon must be able to pull `quay.io/keycloak/keycloak:26.1.4`.
+The browser must trust the `mkcert` CA; on Linux, one-time browser trust setup may itself need NSS
+tools. Install the browser for the pinned test-only Playwright version in your own shell:
 
 ```sh
 uv run --locked --with playwright==1.51.0 playwright install chromium
