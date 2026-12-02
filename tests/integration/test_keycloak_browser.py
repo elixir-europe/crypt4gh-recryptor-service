@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 import time
 from typing import Iterator
 
@@ -77,6 +78,26 @@ def command(*args: str) -> str:
     return result.stdout.strip()
 
 
+def report_keycloak_startup(name: str, discovery: str) -> None:
+    """Report fixed classifications only; container logs can contain secrets."""
+    try:
+        logs = subprocess.run(['docker', 'logs', '--tail', '100', name],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, timeout=5, check=False)
+        text = (logs.stdout + logs.stderr).lower()
+        if logs.returncode:
+            summary = 'container logs unavailable'
+        elif 'permission denied' in text:
+            summary = 'container logs contain a permission-denied marker'
+        elif 'error' in text:
+            summary = 'container logs contain an error marker'
+        else:
+            summary = 'no recognized startup error in container logs'
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        summary = 'container logs unavailable'
+    print(f'Keycloak startup diagnostics: {discovery}; {summary}', file=sys.stderr, flush=True)
+
+
 @contextmanager
 def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterator[str]:
     realm_file = tmp_path / 'realm.json'
@@ -84,6 +105,8 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
     name = f'recryptor-keycloak-{secrets.token_hex(8)}'
     issuer = f'https://127.0.0.1:{port}/realms/{REALM}'
     started = False
+    ready = False
+    discovery = 'no discovery response'
     try:
         command('docker', 'run', '--detach', '--rm', '--name', name,
                 '--publish', f'127.0.0.1:{port}:8443',
@@ -101,18 +124,28 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
             while True:
                 try:
                     response = client.get(f'{issuer}/.well-known/openid-configuration')
+                    discovery = f'discovery HTTP {response.status_code}'
                     if response.status_code == 200:
                         assert response.json()['issuer'] == issuer
+                        ready = True
                         break
+                except httpx.ConnectError:
+                    discovery = 'discovery connection error'
+                except httpx.TimeoutException:
+                    discovery = 'discovery timeout'
                 except httpx.HTTPError:
-                    pass
+                    discovery = 'discovery HTTP error'
                 if time.monotonic() >= deadline:
                     pytest.fail('Keycloak did not become ready')
                 time.sleep(0.5)
         yield issuer
     finally:
         if started:
-            command('docker', 'rm', '--force', name)
+            try:
+                if not ready:
+                    report_keycloak_startup(name, discovery)
+            finally:
+                command('docker', 'rm', '--force', name)
 
 
 def browser_environment(tmp_path: Path, ca: Path) -> dict[str, str]:
