@@ -350,6 +350,11 @@ def settings_overrides() -> dict[str, str]:
 
 
 @pytest.fixture
+def callback_path() -> str:
+    return '/auth/callback'
+
+
+@pytest.fixture
 def browser_can_open() -> bool:
     """Parametrize to simulate a machine on which no browser can be opened."""
     return True
@@ -419,6 +424,7 @@ def user_settings_values(
         user_key_passphrase: Annotated[str, pytest.fixture],
         keycloak_tls_fault: Annotated[str | None, pytest.fixture],
         compute_tls_fault: Annotated[str | None, pytest.fixture],
+        callback_path: Annotated[str, pytest.fixture],
         settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
     """The user settings an operator would set as C4GH_RECRYPTOR_ variables."""
     return {
@@ -426,7 +432,7 @@ def user_settings_values(
         'private_key_passphrase': user_key_passphrase,
         'keycloak_issuer': endpoints.keycloak_issuer,
         'keycloak_client_id': CLIENT_ID,
-        'keycloak_callback_url': f'https://127.0.0.1:{port}/auth/callback',
+        'keycloak_callback_url': f'https://127.0.0.1:{port}{callback_path}',
         'keycloak_ca': str(_untrusted_ca(tls) if keycloak_tls_fault == 'untrusted-ca' else tls.ca),
         'compute_ca': str(_untrusted_ca(tls) if compute_tls_fault == 'untrusted-ca' else tls.ca),
     } | settings_overrides
@@ -524,6 +530,24 @@ def test_sign_in_url_requests_authorization_code_with_s256_pkce(
     assert 'openid' in params['scope'].split()
     assert params['code_challenge_method'] == 'S256'
     assert params['state'] and params['code_challenge']
+
+
+@pytest.mark.parametrize('callback_path', ['/auth/callback/'])
+def test_callback_with_trailing_slash_is_preserved_and_served(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
+    assert _query(user_service.browser.urls[0])['redirect_uri'] == (
+        f'{user_service.url}/auth/callback/')
+    assert user_service.complete_sign_in().status_code == 200
+    assert user_service.recrypt().status_code == 200
+
+
+@pytest.mark.parametrize('callback_path', ['/custom/callback'])
+def test_unsupported_callback_path_is_rejected_at_startup(
+        user_settings: Annotated[UserSettings, pytest.fixture]) -> None:
+    with pytest.raises(ValidationError) as error:
+        user_server.create_service(user_settings)
+
+    assert error.value.errors()[0]['loc'] == ('keycloak_callback_url',)
 
 
 def test_user_command_opens_one_sign_in_and_serves_recryption_after_it(
@@ -707,6 +731,9 @@ def test_unverified_keycloak_certificate_fails_sign_in(
         'state': 'unmatched-state'
     },
     {
+        'state': 'unmatched-é'
+    },
+    {
         'state': None
     },
     {
@@ -722,6 +749,8 @@ def test_unmatched_or_incomplete_callback_is_rejected_and_sign_in_stays_pending(
 
     assert response.status_code == 400
     assert user_service.recrypt().status_code == 401
+    assert user_service.keycloak.token_requests == 0
+    assert user_service.compute.authorizations == []
     assert user_service.follow_redirect(callback).status_code == 200
 
 
@@ -748,6 +777,20 @@ def test_failed_sign_in_uses_up_the_pending_sign_in(user_service: Annotated[User
     user_service.keycloak.reject_exchange = False
     assert user_service.follow_redirect(callback).status_code == 400
     assert user_service.recrypt().status_code == 401
+
+
+@pytest.mark.parametrize('token_lifetime', [10**400])
+def test_excessive_token_lifetime_fails_sign_in_safely(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
+    callback = user_service.keycloak.authorize(user_service.browser.urls[0])
+
+    response = user_service.follow_redirect(callback)
+
+    assert response.status_code == 502
+    assert ACCESS_TOKEN not in response.text
+    assert user_service.follow_redirect(callback).status_code == 400
+    assert user_service.recrypt().status_code == 401
+    assert user_service.compute.authorizations == []
 
 
 def test_no_request_starts_a_sign_in(user_service: Annotated[UserService, pytest.fixture]) -> None:

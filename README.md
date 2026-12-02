@@ -25,7 +25,8 @@ rejected. The default is an empty list, which disables cross-origin browser acce
 configured.
 
 Configure `keycloak_issuer`, `keycloak_client_id`, and `keycloak_callback_url` for the public
-Keycloak client. The callback must use HTTPS and match the registered URI. Set these values in
+Keycloak client. The callback must use HTTPS, match the registered URI exactly, and use the path
+`/auth/callback` or `/auth/callback/`. Set these values in
 `c4gh_recryptor_user/c4gh_config.yml`, `.env`, or environment variables with the
 `C4GH_RECRYPTOR_` prefix. Optional `keycloak_ca` and `compute_ca` settings name CA bundle files;
 without them, the service uses system CAs. Keep `use_https` enabled.
