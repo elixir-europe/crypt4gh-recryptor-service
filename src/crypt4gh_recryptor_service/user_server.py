@@ -47,7 +47,19 @@ class UserAuthConfig(BaseModel):
         if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
                 or parsed.query or parsed.fragment or (port is not None and port == 0)):
             raise ValueError('Invalid HTTPS URL')
+        return value
+
+    @field_validator('keycloak_issuer')
+    @classmethod
+    def normalize_issuer(cls, value: str) -> str:
         return value.rstrip('/')
+
+    @field_validator('keycloak_callback_url')
+    @classmethod
+    def supported_callback_path(cls, value: str) -> str:
+        if urlsplit(value).path not in ('/auth/callback', '/auth/callback/'):
+            raise ValueError('Unsupported callback path')
+        return value
 
 
 class SignIn:
@@ -76,7 +88,8 @@ class SignIn:
         state = request.query_params.get('state')
         code = request.query_params.get('code')
         error = request.query_params.get('error')
-        if not self.state or not state or not secrets.compare_digest(state, self.state):
+        if (not self.state or not state or not state.isascii()
+                or not secrets.compare_digest(state, self.state)):
             raise HTTPException(400, 'Invalid sign-in response')
         if not code and not error:
             raise HTTPException(400, 'Invalid sign-in response')
@@ -99,7 +112,7 @@ class SignIn:
                     or not isinstance(lifetime, (int, float)) or not math.isfinite(lifetime)
                     or lifetime <= 0 or payload.get('token_type', '').lower() != 'bearer'):
                 raise ValueError('Invalid token response')
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
             raise HTTPException(502, 'Sign-in failed') from None
         self.token = token
         self.expires_at = exchange_started + lifetime
@@ -135,7 +148,7 @@ def create_service(settings: UserSettings) -> UserService:
     configure_user_cors(app, settings.allowed_origins)
     app.include_router(router)
 
-    @app.get('/auth/callback')
+    @app.get(urlsplit(config.keycloak_callback_url).path)
     async def callback(request: Request) -> dict[str, str]:
         await sign_in.callback(request, request.app.state.keycloak_client)
         return {'detail': 'Sign-in complete'}
