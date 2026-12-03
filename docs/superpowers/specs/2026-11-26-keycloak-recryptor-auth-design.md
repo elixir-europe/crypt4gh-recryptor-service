@@ -2,7 +2,7 @@
 
 ## Status
 
-Updated after the pre-implementation check-in. This specification records the agreed proof-of-concept design and the deployment facts that still need verification. Review this revision with the implementation plan before dispatching implementation.
+This revision adds the agreed first-claim binding. It records the proof-of-concept design and deployment facts that still need verification. The implementation plan predates this change and must be revised after review of this specification, before further implementation dispatch.
 
 ## Goal
 
@@ -23,8 +23,8 @@ The design has two caller paths:
 - Trusted Pulsar-side code uses a client certificate for the two header-recryption routes. It does not receive the user's Keycloak token.
 - The public user path continues through the existing nginx proxy. The public path must not expose the header-recryption routes without their required certificate check.
 - Bind the Pulsar HTTPS listener to the existing private network on a separate port. Use mutual TLS: Pulsar verifies the recryptor's server certificate and hostname, and the recryptor requires a verified certificate from an authorized Pulsar client. No route may bypass that check.
-- Both entry points use the same compute-key state. The recorded demo does not rely on concurrent requests succeeding. It does not claim that current file-based key storage is safe for concurrent requests. Failed requests may be retried after checking the service state. The implementation plan must define who checks the state and what they check before a retry.
-- The existing Crypt4GH public-key association is not Keycloak identity-to-keypair authorization. This proof of concept does not claim to bind a Keycloak user to a public key or a compute keypair. Possession and protection of the compute header remain part of the security model.
+- Both entry points use the same compute-key state. The first-claim registry must enforce its binding across all processes that share it, including concurrent requests. This requirement does not establish general concurrent safety for the existing compute-key files and index. The implementation plan must define safe failure and retry procedures for those files.
+- Bind each validated user public key to the first authenticated Keycloak identity that claims it, as specified below. This binding controls compute-key information requests; it does not authorize individual Pulsar recryption requests. Possession and protection of the compute header remain part of the security model.
 - Command-line operations must use an atomically created, access-restricted temporary directory for each request and clean it up after use.
 - A separate Keycloak role, per-job authorization, OpenBao integration, and changes to Galaxy grants are outside this specification. A later OpenBao design will cover persistent compute keys and headers that need to be stored, including their concurrent access.
 
@@ -61,6 +61,18 @@ The HTTPS server must verify the client certificate against a narrowly defined t
 
 Uvicorn can require client certificates for a connection. Inspection of the locked version's HTTP implementations did not establish a safe way for the application to check a verified client certificate per route on a shared entry point. Two entry points avoid relying on that unverified behavior. If two entry points cannot be made safe or practical, stop and discuss a proxy-based alternative. A proxy must not be bypassable.
 
+## First-claim user-key binding
+
+For each authenticated `POST /get_compute_key_info`, validate the Keycloak token and require its validated issuer and stable `sub`. A missing or unusable identity fails closed before a claim or compute-key creation. Identify the caller by the pair `(issuer, sub)`, not by a display name.
+
+Parse and validate the submitted Crypt4GH user public key before using it as a registry key. Use a canonical representation of the validated key material, so accepted differences in formatting, whitespace or line endings cannot create separate claims for the same key. Reject invalid keys without creating a claim or compute key.
+
+The first successful claim atomically binds that canonical public key to the caller's identity. All processes sharing the registry must observe one winner even when different identities claim the same key concurrently. A request from the bound identity may obtain or renew compute-key information under the existing validity rules. A different identity must be rejected without receiving compute-key information or changing the binding. Registry errors and uncertain claim outcomes fail closed; a failed or interrupted operation must not permit a later claimant to replace an established binding.
+
+Keep the binding durably beyond compute-key expiration and replacement. The implementation must use storage and synchronization that uphold this invariant across process restarts and all processes sharing the registry. The separate OpenBao work still covers persistent compute keys and headers; it must not defer the binding's durability or atomicity. Existing records can be ignored because this system is not yet in production; no ownership migration is required.
+
+First claim does not prove possession of the private key or establish the rightful owner. A different user who learns a public key can claim it first and deny its intended user access. A rejected user should be told that another account may have claimed the key, including an earlier account, or that an attempted exploit is possible; rejection alone proves neither cause. Recommend generating a new keypair for new data. This does not restore access to existing data, and first claim does not by itself establish separation of users' jobs.
+
 ## Keycloak and deployment
 
 Keycloak provides a public client registration for the user-side recryptor and a confidential client registration for the compute recryptor's token checks. The local client must not contain the compute recryptor's client credential. The compute recryptor must verify through Keycloak that the token is active, unexpired, issued by the configured realm, and intended for the compute service. The demo does not check which client registration obtained the token. A token from another client registration can therefore work if it meets all the required checks.
@@ -87,6 +99,7 @@ This specification does not establish that the current demo deployment meets tho
 - User-side access tokens, authorization codes, PKCE state, client credentials, compute headers, client private keys, and the compute private-key passphrase must not appear in logs or error messages. This includes development output and subprocess failures. The one exception is the single standard-output sign-in URL described in [User-side sign-in](#user-side-sign-in), which contains the PKCE state.
 - For key generation and header recryption, start a short-lived Python runner without a shell. Send the compute private-key passphrase through a private pipe to the runner's standard input. Do not pass the secret in command arguments or the runner's environment, or write it to a temporary file. The runner calls the pinned Crypt4GH Python functions; the key-generation code must not change state in the web worker.
 - An invalid or missing user token must not cause key creation or other protected work. A Keycloak outage must not be treated as successful authentication.
+- Missing identity claims, invalid public keys, binding conflicts and unavailable or uncertain registry state must not disclose compute-key information or allow a different identity to take over a binding.
 - A missing, untrusted, expired, or otherwise rejected client certificate must not reach the Pulsar recryption operations. Trust must not extend to unrelated server certificates merely because they share an issuer.
 - A client certificate identifies a holder of its private key, not a particular program. The deployment must restrict use of the private key and prevent a tool from using trusted code as an unrestricted recryption proxy.
 - The compute header is sensitive authority. A trusted certificate alone does not establish that a request belongs to a particular Keycloak user.
@@ -105,6 +118,9 @@ This specification does not establish that the current demo deployment meets tho
 8. The opt-in integration test uses a real browser and a temporary Keycloak instance running in Docker to exercise sign-in and token checking. Other token-validation tests use controlled test responses and do not require Docker.
 9. In the supported Pulsar deployment, trusted steps can access the compute header and client credentials. Tool containers cannot read the client private key, other users' protected job files, or compute headers that they do not need. Record what tool containers can reach over the network. Do not assume new restrictions on internal traffic.
 10. Generate an encrypted compute key and use it to recrypt a synthetic header with a non-secret test passphrase. Verify that the value is absent from the runner's process arguments, environment, and temporary files. With development output enabled, verify that successful and failed calls do not disclose it in logs or errors.
+11. A valid first claim binds the canonical public key to the validated issuer and subject. The same identity can request it again; a different subject or issuer cannot obtain its compute-key information or change the binding. Missing identity and malformed keys fail without creating a claim or compute key. Accepted formatting variations of the same key resolve to the same binding.
+12. Concurrent claims by different identities through separate processes sharing the registry produce at most one winning identity. After restart and compute-key expiry or replacement, the other identity remains denied. Simulate registry failures and interrupted claims: uncertain outcomes fail closed and an established binding cannot be replaced.
+13. A binding-conflict response explains plausible causes without asserting an attack occurred and recommends a new keypair for new data. It does not imply that existing data can be recovered with that keypair.
 
 ## Documentation verification
 
@@ -115,13 +131,13 @@ Review the specification and deployment instructions for clear ownership of ngin
 - Review access rules before adding service accounts or other clients. No recryptor service account is required for the recorded demo, and the proof of concept does not claim a general service-account rejection policy.
 - Consider a recryptor-specific role if not every eligible user in the realm should have access.
 - Review the issue, protection, rotation, and revocation of client credentials and certificates. A public client ID alone does not prove software or device identity.
-- Consider identity-to-keypair authorization if protecting the compute header is not sufficient for the deployment's security model.
+- **Internal Pulsar recryption boundary:** If Galaxy/Pulsar can securely convey a verifiable user identity to internal recryption calls, add compute-side authorization checks using that identity. To support separation between different users' jobs, the checks must authorize the requested header, compute key, job and recipient key for that user. The deployment must also protect credentials, headers, job data and trusted recryption code from other users' jobs. Identity checks alone do not establish that separation. The trusted identity mechanism remains to be confirmed. This work is not part of the proof of concept.
 - Design persistent compute-key and required header storage in OpenBao, including concurrent access. Keep request-specific command-line temporary files separate from persistent storage.
 - Define a consistent network policy across internal services. Send all proposed internal network restrictions, including any firewall or OpenStack rules for the two compute listeners, to BSC together as one hardening package.
 
 ## Open questions and User Check-in
 
-- Confirm the listener bindings, the internal port, and how both entry points access the same compute-key state. During normal non-development startup, the current compute service starts multiple workers and uses an in-process lock; this is not evidence of cross-process synchronization. Address persistent key and header storage and its concurrency in the separate OpenBao design.
+- Confirm the listener bindings, the internal port, and how both entry points access the same compute-key state. Select and verify the durable first-claim registry and cross-process atomicity before implementation. An in-process lock is not evidence of cross-process synchronization. Address persistent compute-key and header storage and its concurrency in the separate OpenBao design.
 - Confirm the exact registered local callback URI and browser trust in Chrome and Safari. Sign-in starts in the one-worker service at startup.
 - Confirm the Keycloak introspection response and audience configuration for the required token checks. The demo does not check the originating client registration. Service-account handling beyond the demo is future work.
 - Confirm the nginx changes to send to the BSC developer and how the existing deployment prevents direct access from outside the network. Verify that direct internal access does not bypass either listener's authentication.
