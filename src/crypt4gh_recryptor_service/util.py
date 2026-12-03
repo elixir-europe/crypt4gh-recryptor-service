@@ -1,7 +1,9 @@
 import asyncio
+from contextlib import contextmanager
 from pathlib import Path
 import subprocess
-from typing import Any
+import tempfile
+from typing import Any, Iterator
 
 
 def run_in_subprocess(cmd: str,
@@ -49,3 +51,15 @@ def str_as_list(value: object) -> object:
 def ensure_dirs(dir_path: Path) -> None:
     if not dir_path.exists():
         dir_path.mkdir(mode=0o700, parents=True)
+
+
+@contextmanager
+def request_staging_dir(root: Path) -> Iterator[Path]:
+    directory = tempfile.TemporaryDirectory(dir=root)
+    try:
+        yield Path(directory.name)
+    finally:
+        try:
+            directory.cleanup()
+        except OSError:
+            raise RuntimeError('Crypt4GH request file cleanup failed') from None

@@ -4,14 +4,13 @@ from binascii import Error as BinasciiError
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
 from typing import Generic, Mapping, Optional, TypeVar
 
-from crypt4gh_recryptor_service.config import (ComputeSettings,
-                                               DEFAULT_COMPUTE_KEY_ID_PREFIX,
-                                               Settings)
+from crypt4gh_recryptor_service.config import ComputeSettings, DEFAULT_COMPUTE_KEY_ID_PREFIX
 from crypt4gh_recryptor_service.util import ensure_dirs
 from crypt4gh_recryptor_service.validators import parse_iso_datetime, to_iso
 from fastapi import HTTPException
@@ -53,7 +52,11 @@ class HashedFile(Generic[T]):
         self._rename_to_hash = False if filename else True
 
         if not filename:
-            filename = self._content_sha256() if self._content else tempfile.mktemp(dir=self.dir)
+            if self._content:
+                filename = self._content_sha256()
+            else:
+                descriptor, filename = tempfile.mkstemp(dir=self.dir)
+                os.close(descriptor)
         self._filename = filename
 
         if write_to_storage:
@@ -368,9 +371,9 @@ class ComputeKeyPairIndexFile(HashedFile[Mapping[str, str]]):
         return None
 
 
-def header_file_from_payload(settings: Settings, crypt4gh_header: str) -> HeaderFile:
+def header_file_from_payload(directory: Path, crypt4gh_header: str) -> HeaderFile:
     try:
-        return HeaderFile(settings.headers_dir, crypt4gh_header, write_to_storage=True)
+        return HeaderFile(directory, crypt4gh_header, write_to_storage=True)
     except (BinasciiError, ValueError) as e:
         raise HTTPException(
             status_code=422, detail='Malformed or undecryptable crypt4gh_header') from e
