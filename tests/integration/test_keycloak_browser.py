@@ -366,6 +366,46 @@ def wait_for_manual_recryption(client, url: str, payload: dict, process,
         time.sleep(0.25)
 
 
+def finish_manual_user_service(process, readers) -> None:
+    prior_failure = sys.exc_info()[0] is not None
+    issues = []
+    try:
+        stop_process_group(process)
+    except (Exception, pytest.fail.Exception):
+        issues.append('user service cleanup failed')
+    reader_failed = False
+    for reader in readers:
+        try:
+            reader.join(timeout=10)
+            reader_failed = reader.is_alive() or reader_failed
+        except RuntimeError:
+            reader_failed = True
+    if reader_failed:
+        issues.append('user service output reader did not stop')
+    if issues:
+        message = '; '.join(issues)
+        if prior_failure:
+            print(f'Cleanup warning: {message}', file=sys.stderr, flush=True)
+        else:
+            pytest.fail(message, pytrace=False)
+
+
+@contextmanager
+def manual_user_service(working_dir: Path, environment: dict[str, str]):
+    process = start_service_command(working_dir, 'user', environment, subprocess.PIPE)
+    fallback = threading.Event()
+    readers = []
+    try:
+        for stream in (process.stdout, process.stderr):
+            reader = threading.Thread(target=detect_browser_fallback,
+                                      args=(stream, fallback), daemon=True)
+            reader.start()
+            readers.append(reader)
+        yield process, fallback
+    finally:
+        finish_manual_user_service(process, readers)
+
+
 @contextmanager
 def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
                      pulsar_port: int) -> Iterator[str]:
@@ -407,8 +447,20 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
                 time.sleep(0.1)
         yield url
     finally:
-        stop_process_group(process)
-        print('Keycloak fixture: compute listener stopped', file=sys.stderr, flush=True)
+        prior_failure = sys.exc_info()[0] is not None
+        cleanup_failed = False
+        try:
+            stop_process_group(process)
+        except (Exception, pytest.fail.Exception):
+            cleanup_failed = True
+        if cleanup_failed:
+            if prior_failure:
+                print('Cleanup warning: compute listener cleanup failed',
+                      file=sys.stderr, flush=True)
+            else:
+                pytest.fail('Compute listener cleanup failed', pytrace=False)
+        else:
+            print('Keycloak fixture: compute listener stopped', file=sys.stderr, flush=True)
 
 
 def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls, monkeypatch):
@@ -555,14 +607,7 @@ def test_production_browser_launch_with_manual_sign_in(tmp_path, tls, monkeypatc
                 session_key = os.urandom(32)
                 payload = {'crypt4gh_header': header_for(public_key, session_key)}
                 environment = environment_without_settings() | as_environment(settings)
-                process = start_service_command(tmp_path, 'user', environment, subprocess.PIPE)
-                fallback = threading.Event()
-                readers = [threading.Thread(target=detect_browser_fallback,
-                                            args=(stream, fallback), daemon=True)
-                           for stream in (process.stdout, process.stderr)]
-                for reader in readers:
-                    reader.start()
-                try:
+                with manual_user_service(tmp_path, environment) as (process, fallback):
                     with tls_client(tls, timeout=2) as client:
                         url = f'https://127.0.0.1:{user_port}'
                         wait_for_user_service(client, url, process, timeout=30)
@@ -589,12 +634,6 @@ def test_production_browser_launch_with_manual_sign_in(tmp_path, tls, monkeypatc
                         assert session_keys(recrypted.json()['crypt4gh_header'], job_key) == [
                             session_key
                         ]
-                finally:
-                    stop_process_group(process)
-                    for reader in readers:
-                        reader.join(timeout=10)
-                    if any(reader.is_alive() for reader in readers):
-                        pytest.fail('The user service output reader did not stop', pytrace=False)
                 if fallback.is_set():
                     pytest.fail('The service could not open the browser automatically',
                                 pytrace=False)

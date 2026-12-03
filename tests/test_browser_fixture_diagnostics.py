@@ -29,6 +29,92 @@ def test_fallback_detection_does_not_print_sign_in_url(capsys):
     assert secret.decode() not in captured.out + captured.err
 
 
+def test_reader_cleanup_reports_failure_without_masking_primary_error(monkeypatch, capsys):
+    reader = SimpleNamespace(join=lambda timeout: None, is_alive=lambda: True)
+    monkeypatch.setattr(browser_test, 'stop_process_group', lambda process: None)
+
+    with pytest.raises(ValueError, match='primary failure'):
+        try:
+            raise ValueError('primary failure')
+        finally:
+            browser_test.finish_manual_user_service(object(), [reader])
+
+    assert 'output reader' in capsys.readouterr().err.lower()
+
+
+def test_reader_cleanup_failure_fails_a_successful_test(monkeypatch):
+    reader = SimpleNamespace(join=lambda timeout: None, is_alive=lambda: True)
+    monkeypatch.setattr(browser_test, 'stop_process_group', lambda process: None)
+
+    with pytest.raises(pytest.fail.Exception, match='output reader'):
+        browser_test.finish_manual_user_service(object(), [reader])
+
+
+def test_reader_join_exception_does_not_mask_primary_error(monkeypatch, capsys):
+    def fail_join(timeout):
+        raise RuntimeError('synthetic-sensitive-reader-error')
+
+    reader = SimpleNamespace(join=fail_join, is_alive=lambda: True)
+    monkeypatch.setattr(browser_test, 'stop_process_group', lambda process: None)
+
+    with pytest.raises(ValueError, match='primary failure'):
+        try:
+            raise ValueError('primary failure')
+        finally:
+            browser_test.finish_manual_user_service(object(), [reader])
+
+    assert 'output reader' in capsys.readouterr().err.lower()
+
+
+def test_reader_start_failure_still_stops_user_service(monkeypatch):
+    stopped = []
+    process = SimpleNamespace(stdout=object(), stderr=object())
+
+    class BrokenReader:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError('reader start failed')
+
+    monkeypatch.setattr(browser_test, 'start_service_command', lambda *args: process)
+    monkeypatch.setattr(browser_test, 'stop_process_group', stopped.append)
+    monkeypatch.setattr(browser_test.threading, 'Thread', BrokenReader)
+
+    with pytest.raises(RuntimeError, match='reader start failed'):
+        with browser_test.manual_user_service(Path('/unused'), {}):
+            pytest.fail('reader start failure must not yield')
+
+    assert stopped == [process]
+
+
+def test_compute_cleanup_does_not_mask_primary_error(tmp_path, tls, monkeypatch, capsys):
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, json):
+            return SimpleNamespace(status_code=401)
+
+    def failed_cleanup(process):
+        raise RuntimeError('synthetic-sensitive-cleanup-detail')
+
+    monkeypatch.setattr(browser_test, 'start_service_command', lambda *args: object())
+    monkeypatch.setattr(browser_test, 'stop_process_group', failed_cleanup)
+    monkeypatch.setattr(browser_test, 'tls_client', lambda *args, **kwargs: Client())
+
+    with pytest.raises(ValueError, match='primary failure'):
+        with browser_test.compute_listener(tmp_path, tls, 'https://test.invalid', 12345, 12346):
+            raise ValueError('primary failure')
+
+    output = capsys.readouterr().err
+    assert 'compute listener cleanup failed' in output.lower()
+    assert 'synthetic-sensitive-cleanup-detail' not in output
+
+
 @pytest.mark.parametrize('answer,ready,expected', [
     ('y\n', True, True), ('n\n', True, False), ('', False, False),
 ])
