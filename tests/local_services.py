@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from typing import Any
+import warnings
 
 import httpx
 import pytest
@@ -71,11 +72,25 @@ def start_service_command(working_dir: Path, mode: str, env: Mapping[str, str],
                             start_new_session=True)
 
 
-def stop_process_group(process: subprocess.Popen[bytes]) -> None:
+def stop_process_group(process: subprocess.Popen[bytes], timeout: float = 10) -> None:
     """Stop a command started with start_new_session=True, including its child processes."""
     if process.poll() is None:
-        os.killpg(process.pid, signal.SIGTERM)
-    process.wait(timeout=10)
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+        warnings.warn(
+            'Test service did not stop in time and was forcibly terminated',
+            RuntimeWarning,
+            stacklevel=2)
 
 
 def cors_preflight(client: httpx.Client,

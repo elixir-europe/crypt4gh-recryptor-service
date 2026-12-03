@@ -3,6 +3,9 @@
 import asyncio
 import logging
 import logging.config
+import signal
+import subprocess
+import sys
 import threading
 import time
 
@@ -10,9 +13,30 @@ from _pytest.logging import LogCaptureHandler
 import pytest
 from uvicorn.config import LOGGING_CONFIG
 
-from local_services import recording_logs, serving_in_thread, without_pytest_capture_handlers
+from local_services import (recording_logs,
+                            serving_in_thread,
+                            stop_process_group,
+                            without_pytest_capture_handlers)
 
 MARKER = 'synthetic-log-marker'
+
+
+def test_process_group_that_ignores_termination_is_killed() -> None:
+    script = ('import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+              'print("ready", flush=True); time.sleep(60)')
+    process = subprocess.Popen([sys.executable, '-u', '-c', script],
+                               stdout=subprocess.PIPE,
+                               start_new_session=True)
+    try:
+        assert process.stdout.readline() == b'ready\n'
+        with pytest.warns(RuntimeWarning, match='forcibly terminated'):
+            stop_process_group(process, timeout=0.1)
+        assert process.returncode == -signal.SIGKILL
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        process.stdout.close()
 
 
 def test_a_service_failure_after_readiness_fails_the_test() -> None:
