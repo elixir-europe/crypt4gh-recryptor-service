@@ -112,7 +112,9 @@ and subject. Later requests for the same key must use that identity. The service
 in `compute_keys/claim_registry.json` and uses `compute_keys/claim_registry.lock` for coordination.
 It creates both automatically when absent. Keep all compute processes on one host with the same
 persistent local state directory. The deployment operator must verify locking, atomic replacement,
-and file and directory sync on the actual mount.
+and file and directory sync on the actual mount. Protect the directory and its parent directories
+from modification by untrusted users. Registry and lock file opens can follow symbolic links; this
+design assumes those paths remain under operator control.
 
 This proof of concept cannot distinguish first use from loss or deletion of the registry. If the
 registry disappears, the next request can claim an existing key for a different identity. Restoring

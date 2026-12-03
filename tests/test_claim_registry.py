@@ -1,6 +1,8 @@
 """Registry behavior on real temporary files; child processes share the stable lock."""
 
+import base64
 import fcntl
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +44,22 @@ def test_unreadable_snapshot_fails_closed(tmp_path: Path) -> None:
     finally:
         registry.chmod(0o600)
     assert registry.read_text() == '{}'
+
+
+@pytest.mark.parametrize('material', [bytes(32), b'\x01' + bytes(31)])
+def test_snapshot_with_unusable_key_fails_closed_without_changes(
+        tmp_path: Path, material: bytes) -> None:
+    invalid = ('-----BEGIN CRYPT4GH PUBLIC KEY-----\n' + base64.b64encode(material).decode('ascii')
+               + '\n-----END CRYPT4GH PUBLIC KEY-----\n')
+    existing = public_key_pem(PrivateKey.generate())
+    registry = tmp_path / 'claim_registry.json'
+    original = json.dumps({existing: ['issuer', 'owner'], invalid: ['issuer', 'other']})
+    registry.write_text(original)
+    requested = public_key_pem(PrivateKey.generate())
+
+    with pytest.raises(RegistryUnavailable):
+        claim(tmp_path, requested, 'issuer', 'caller')
+    assert registry.read_text() == original
 
 
 def test_dangling_registry_link_is_not_treated_as_a_missing_registry(tmp_path: Path) -> None:

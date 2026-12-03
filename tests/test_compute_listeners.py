@@ -402,7 +402,13 @@ def test_equivalent_public_key_encodings_reuse_the_same_claim_and_key(
 
 @pytest.mark.parametrize('invalid_key', ['', 'not a Crypt4GH key',
                                          '-----BEGIN CRYPT4GH PUBLIC KEY-----\nAAAA\n'
-                                         '-----END CRYPT4GH PUBLIC KEY-----'])
+                                         '-----END CRYPT4GH PUBLIC KEY-----',
+                                         *[
+                                             '-----BEGIN CRYPT4GH PUBLIC KEY-----\n'
+                                             + base64.b64encode(material).decode('ascii')
+                                             + '\n-----END CRYPT4GH PUBLIC KEY-----\n'
+                                             for material in (bytes(32), b'\x01' + bytes(31))
+                                         ]])
 def test_invalid_public_key_does_not_claim_or_create_key(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture], invalid_key: str) -> None:
     _provision_claim_registry(compute_listeners.state)
