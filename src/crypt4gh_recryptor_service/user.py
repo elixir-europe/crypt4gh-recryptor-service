@@ -6,6 +6,7 @@ from crypt4gh_recryptor_service.crypt import crypt4gh_recrypt_header
 from crypt4gh_recryptor_service.exchange import fetch_compute_key_info
 from crypt4gh_recryptor_service.models import UserRecryptParams, UserRecryptResponse
 from crypt4gh_recryptor_service.storage import HashedStrFile, header_file_from_payload
+from crypt4gh_recryptor_service.util import request_staging_dir
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 configure_user_cors(app, get_user_settings().allowed_origins)
@@ -32,22 +33,21 @@ async def recrypt_header(params: UserRecryptParams,
                          token: Annotated[str, Depends(require_user_sign_in)]
                          ) -> UserRecryptResponse:
 
-    in_header_file = header_file_from_payload(settings, params.header)
+    with request_staging_dir(settings.headers_dir) as directory:
+        in_header_file = header_file_from_payload(directory, params.header)
+        key_info = await fetch_compute_key_info(request, settings, token)
+        compute_public_key_file = HashedStrFile(
+            directory,
+            key_info.compute_public_key,
+            write_to_storage=True,
+        )
 
-    key_info = await fetch_compute_key_info(request, settings, token)
-
-    compute_public_key_file = HashedStrFile(
-        settings.compute_keys_dir,
-        key_info.compute_public_key,
-        write_to_storage=True,
-    )
-
-    out_header_file = await crypt4gh_recrypt_header(
-        in_header_file,
-        settings.user_private_key_path,
-        compute_public_key_file.path,
-        decryption_passphrase=settings.private_key_passphrase,
-        verbose=settings.dev_mode)
+        out_header_file = await crypt4gh_recrypt_header(
+            in_header_file,
+            settings.user_private_key_path,
+            compute_public_key_file.path,
+            decryption_passphrase=settings.private_key_passphrase,
+            verbose=settings.dev_mode)
 
     return UserRecryptResponse(
         header=out_header_file.content,  # type: ignore

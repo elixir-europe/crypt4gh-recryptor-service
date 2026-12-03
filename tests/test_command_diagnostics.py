@@ -4,6 +4,7 @@ import asyncio
 import os
 from pathlib import Path
 import sys
+import tempfile
 import traceback
 from typing import Annotated, Any
 
@@ -91,6 +92,28 @@ def test_recryption_keeps_passphrase_private_and_produces_usable_header(
     assert session_keys(output_header.content, recipient) == [session_key]
     assert all(
         MARKER.encode() not in path.read_bytes() for path in tmp_path.rglob('*') if path.is_file())
+
+
+def test_recryption_does_not_allocate_an_unreserved_output_path(
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
+    private_path = tmp_path / 'compute.priv'
+    public_path = tmp_path / 'compute.pub'
+    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test'))
+    recipient = PrivateKey.generate()
+    recipient_path = tmp_path / 'recipient.pub'
+    recipient_path.write_text(public_key_pem(recipient))
+    session_key = os.urandom(32)
+    input_header = HeaderFile(tmp_path, header_for(crypt4gh.keys.get_public_key(public_path),
+                                                  session_key), write_to_storage=True)
+
+    def reject_unreserved_path(*args: object, **kwargs: object) -> str:
+        raise AssertionError('unreserved temporary output path')
+
+    monkeypatch.setattr(tempfile, 'mktemp', reject_unreserved_path)
+    output = asyncio.run(crypt4gh_recrypt_header(input_header, private_path, recipient_path,
+                                                  decryption_passphrase=MARKER))
+    assert session_keys(output.content, recipient) == [session_key]
 
 
 def test_runner_failure_reports_status_without_child_output_or_passphrase(
