@@ -23,6 +23,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import httpx
 import pytest
+from nacl.public import PrivateKey
+
+from crypt4gh_test_data import public_key_pem
 
 VALID_HEADER = base64.b64encode(b'header-bytes').decode('ascii')
 RECRYPTED_HEADER = base64.b64encode(b'rewritten-header').decode('ascii')
@@ -117,7 +120,8 @@ def configured_client(
         app.dependency_overrides[get_compute_settings] = lambda: settings
     # Authentication and TLS are exercised in test_compute_auth and
     # test_compute_listeners; these tests isolate the existing route behavior.
-    public_app.dependency_overrides[require_compute_token] = lambda: None
+    public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(
+        iss='https://realm.test', sub='user-a')
 
     with TestClient(public_app) as public, TestClient(internal_app) as internal:
         yield ComputeClients(public, internal), settings
@@ -125,7 +129,7 @@ def configured_client(
 
 @pytest.fixture
 def user_public_key() -> str:
-    return '-----BEGIN CRYPT4GH PUBLIC KEY-----\nuser-key\n-----END CRYPT4GH PUBLIC KEY-----'
+    return public_key_pem(PrivateKey.generate())
 
 
 @pytest.fixture
