@@ -143,6 +143,7 @@ class MockComputeKeyInfoEndpoint(HttpsTestServer):
         self.authorizations: list[str | None] = []
         self.requests: list[object] = []
         self.error_status: int | None = None
+        self.error_payload: dict[str, object] = {'detail': COMPUTE_ERROR_MARKER}
 
     @property
     def port(self) -> int:
@@ -154,7 +155,7 @@ class MockComputeKeyInfoEndpoint(HttpsTestServer):
         if path != '/get_compute_key_info':
             return _json(404, {})
         if self.error_status is not None:
-            return _json(self.error_status, {'detail': COMPUTE_ERROR_MARKER})
+            return _json(self.error_status, self.error_payload)
         expires = datetime.now(timezone.utc) + timedelta(days=1)
         return _json(
             200,
@@ -699,6 +700,37 @@ def test_compute_error_gives_bad_gateway_without_its_detail_and_keeps_the_sign_i
     assert COMPUTE_ERROR_MARKER not in failed.text
     assert 'crypt4gh_header' not in failed.text
     assert recovered.status_code == 200
+
+
+def test_recognized_claim_conflict_gives_fixed_guidance_without_upstream_details(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
+    assert user_service.complete_sign_in().status_code == 200
+    user_service.compute.error_status = 409
+    user_service.compute.error_payload = {
+        'detail': {'code': 'key_claim_conflict', 'message': COMPUTE_ERROR_MARKER}
+    }
+    response = user_service.recrypt()
+    text = response.text.lower()
+    assert response.status_code == 502
+    assert 'account' in text
+    assert 'earlier' in text or 'previous' in text
+    assert 'exploit' in text or 'attack' in text
+    assert 'may' in text or 'possible' in text or 'might' in text
+    assert 'new' in text and ('keypair' in text or 'key pair' in text)
+    assert 'new data' in text
+    assert 'existing data' in text and ('not' in text or 'cannot' in text)
+    for secret in (ACCESS_TOKEN, COMPUTE_ERROR_MARKER, COMPUTE_KEYPAIR_ID, 'crypt4gh_header'):
+        assert secret not in response.text
+
+
+def test_unrecognized_409_does_not_relay_upstream_detail(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
+    assert user_service.complete_sign_in().status_code == 200
+    user_service.compute.error_status = 409
+    response = user_service.recrypt()
+    assert response.status_code == 502
+    assert COMPUTE_ERROR_MARKER not in response.text
+    assert 'crypt4gh_header' not in response.text
 
 
 @pytest.mark.parametrize('compute_tls_fault', ['untrusted-ca', 'wrong-host'])

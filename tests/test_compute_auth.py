@@ -46,6 +46,7 @@ def _claims(**overrides: object) -> dict[str, object]:
         'iss': 'https://realm.test',
         'aud': ['compute-service'],
         'exp': int(time.time()) + 300,
+        'sub': 'user-a',
     } | overrides
 
 
@@ -267,6 +268,30 @@ async def test_introspector_rejects_invalid_tokens(payload: object) -> None:
     async with _introspector(lambda request: _json_response(payload)) as introspector:
         with pytest.raises(InvalidAccessToken):
             await introspector.introspect('access-token')
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('subject', [None, '', '   ', 123, [], {}])
+async def test_introspector_rejects_unusable_subject(subject: object) -> None:
+    async with _introspector(lambda request: _json_response(_claims(sub=subject))) as introspector:
+        with pytest.raises(InvalidAccessToken):
+            await introspector.introspect('access-token')
+
+
+@pytest.mark.anyio
+async def test_introspector_rejects_missing_subject() -> None:
+    payload = _claims()
+    del payload['sub']
+    async with _introspector(lambda request: _json_response(payload)) as introspector:
+        with pytest.raises(InvalidAccessToken):
+            await introspector.introspect('access-token')
+
+
+@pytest.mark.anyio
+async def test_introspector_preserves_validated_identity() -> None:
+    async with _introspector(lambda request: _json_response(_claims(sub='user-a'))) as introspector:
+        claims = await introspector.introspect('access-token')
+    assert (claims.iss, claims.sub) == ('https://realm.test', 'user-a')
 
 
 class StubIntrospector:

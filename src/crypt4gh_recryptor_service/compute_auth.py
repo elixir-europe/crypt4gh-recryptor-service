@@ -62,6 +62,7 @@ class IntrospectionClaims(BaseModel):
 
     active: bool
     iss: str
+    sub: Annotated[str, StringConstraints(min_length=1, pattern=r'\S')]
     aud: Annotated[list[str], BeforeValidator(str_as_list)]
     exp: Annotated[float, Field(allow_inf_nan=False)]  # seconds since the Unix epoch
 

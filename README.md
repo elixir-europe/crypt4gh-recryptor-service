@@ -107,6 +107,24 @@ URLs, tokens, codes, PKCE state, private keys, or compute headers. Browser histo
 
 `crypt4gh-recryptor-service compute`
 
+The first authenticated request for a valid user public key binds that key to the token's issuer
+and subject. Later requests for the same key must use that identity. The service stores the claims
+in `compute_keys/claim_registry.json` and uses `compute_keys/claim_registry.lock` for coordination.
+It creates both automatically when absent. Keep all compute processes on one host with the same
+persistent local state directory. The deployment operator must verify locking, atomic replacement,
+and file and directory sync on the actual mount.
+
+This proof of concept cannot distinguish first use from loss or deletion of the registry. If the
+registry disappears, the next request can claim an existing key for a different identity. Restoring
+an older snapshot can also discard claims. Registry recovery and OpenBao integration are outside
+this implementation. An existing malformed or unreadable registry causes requests to fail closed;
+the service does not replace it with empty state.
+
+A claim does not prove private-key possession or rightful ownership, and it does not separate
+users' jobs. If a request conflicts, another account, including an earlier account, may have claimed
+the key, or an attempted exploit is possible. Use a new keypair for new data; it cannot restore
+access to existing data.
+
 Compute mode starts two HTTPS listeners: a public listener for `POST /get_compute_key_info`, protected
 by Keycloak access tokens, and an internal listener for the recryption routes, which accepts only one
 pinned Pulsar client certificate. It refuses to start, and names the invalid settings, unless these are

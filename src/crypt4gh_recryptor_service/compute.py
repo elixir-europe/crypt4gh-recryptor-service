@@ -2,7 +2,9 @@ import asyncio
 from typing import Annotated
 
 from crypt4gh_recryptor_service.app import common_info
-from crypt4gh_recryptor_service.compute_auth import require_compute_token
+from crypt4gh_recryptor_service.claim_registry import (canonical_public_key, claim, ClaimConflict,
+                                                       RegistryUnavailable)
+from crypt4gh_recryptor_service.compute_auth import IntrospectionClaims, require_compute_token
 from crypt4gh_recryptor_service.config import ComputeSettings, get_compute_settings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh_recrypt_header
 from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
@@ -29,14 +31,26 @@ async def info(settings: Annotated[ComputeSettings, Depends(get_compute_settings
     return common_info(settings)
 
 
-@public_router.post('/get_compute_key_info', dependencies=[Depends(require_compute_token)])
+@public_router.post('/get_compute_key_info')
 async def get_compute_key_info(
     params: ComputeKeyInfoParams,
     settings: Annotated[ComputeSettings, Depends(get_compute_settings)],
+    identity: Annotated[IntrospectionClaims, Depends(require_compute_token)],
 ) -> ComputeKeyInfoResponse:
+    try:
+        public_key = canonical_public_key(params.user_public_key)
+    except ValueError:
+        raise HTTPException(status_code=400, detail='Invalid Crypt4GH public key') from None
+    try:
+        await asyncio.to_thread(claim, settings.compute_keys_dir, public_key, identity.iss,
+                                identity.sub)
+    except ClaimConflict:
+        raise HTTPException(status_code=409, detail={'code': 'key_claim_conflict'}) from None
+    except RegistryUnavailable:
+        raise HTTPException(status_code=503, detail='Claim registry unavailable') from None
     async with _compute_key_lock:
         user_public_key_file = HashedStrFile(
-            settings.user_keys_dir, params.user_public_key, write_to_storage=True)
+            settings.user_keys_dir, public_key, write_to_storage=True)
         key_id_dir = ComputeKeypairFiles.lookup_last_exp_key_id_dir_or_create_new(
             settings,
             user_public_key_file.path.name,
