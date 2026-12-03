@@ -4,7 +4,8 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
-import tempfile
+import shutil
+import sys
 import traceback
 from types import SimpleNamespace
 from typing import Annotated, Any, Iterator, NamedTuple, NoReturn
@@ -286,25 +287,39 @@ def test_cleanup_failure_does_not_expose_sensitive_details(
         configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
         user_public_key: Annotated[str, pytest.fixture],
         job_public_key: Annotated[str, pytest.fixture],
-        fake_recrypt_header: Annotated[None, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
+    # Control the command and removal failure while retaining real staging files.
     client, _settings = configured_client
     key_id = _issue_compute_key(client, user_public_key)['crypt4gh_compute_keypair_id']
-    original_cleanup = tempfile.TemporaryDirectory.cleanup
+    staged: list[Path] = []
+    original_rmtree = shutil.rmtree
 
-    def failing_cleanup(directory: tempfile.TemporaryDirectory) -> None:
-        original_cleanup(directory)
-        raise OSError('sensitive-cleanup-marker')
+    async def inspect_recryption(header: HeaderFile, private: Path, public: Path,
+                                 **kwargs: Any) -> SimpleNamespace:
+        staged.extend([header.path, public])
+        return SimpleNamespace(content=RECRYPTED_HEADER)
 
-    monkeypatch.setattr(tempfile.TemporaryDirectory, 'cleanup', failing_cleanup)
-    with pytest.raises(RuntimeError) as error:
-        client.post('/recrypt_header_to_job_key', json={
-            'crypt4gh_header': VALID_HEADER, 'crypt4gh_compute_keypair_id': key_id,
-            'crypt4gh_job_public_key': job_public_key,
-        })
-    rendered = ''.join(traceback.format_exception(error.value))
-    assert 'cleanup' in rendered.lower()
-    assert 'sensitive-cleanup-marker' not in rendered
+    def fail_removal(path: Any, *args: Any, **kwargs: Any) -> None:
+        if staged and Path(path) == staged[0].parent:
+            raise OSError('sensitive-cleanup-marker')
+        original_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', inspect_recryption)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(shutil, 'rmtree', fail_removal)
+            with pytest.raises(RuntimeError) as error:
+                client.post('/recrypt_header_to_job_key', json={
+                    'crypt4gh_header': VALID_HEADER, 'crypt4gh_compute_keypair_id': key_id,
+                    'crypt4gh_job_public_key': job_public_key,
+                })
+        assert len(staged) == 2 and all(path.is_file() for path in staged)
+        rendered = ''.join(traceback.format_exception(error.value))
+        assert 'cleanup' in rendered.lower()
+        assert 'sensitive-cleanup-marker' not in rendered
+    finally:
+        if staged and staged[0].parent.exists():
+            original_rmtree(staged[0].parent)
 
 
 @pytest.mark.parametrize('cancel', [False, True])
@@ -347,6 +362,79 @@ def test_failed_or_cancelled_job_recryption_cleans_only_its_files(
                     await task
         assert len(staged) == 2 and all(not path.exists() for path in staged)
         assert _compute_key_index_path(settings, key_id).is_file()
+
+    asyncio.run(exercise())
+
+
+def test_cancelling_real_runner_stops_child_before_removing_staging(
+        configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+        user_public_key: Annotated[str, pytest.fixture],
+        job_public_key: Annotated[str, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
+    # Replace the runner program with a blocking child; keep process and route lifecycles real.
+    client, settings = configured_client
+    key_id = _issue_compute_key(client, user_public_key)['crypt4gh_compute_keypair_id']
+    original_exec = asyncio.create_subprocess_exec
+    original_rmtree = shutil.rmtree
+
+    async def exercise() -> None:
+        processes: list[asyncio.subprocess.Process] = []
+        output_paths: list[Path] = []
+        child_status_at_cleanup: list[int | None] = []
+        launched = asyncio.Event()
+
+        async def launch_child(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+            output = Path(args[args.index('--output') + 1])
+            script = ('import pathlib,sys,time; '
+                      'sys.stdin.read(); '
+                      'pathlib.Path(sys.argv[1]).write_bytes(b"child-ready"); '
+                      'time.sleep(60)')
+            process = await original_exec(sys.executable, '-c', script, str(output), **kwargs)
+            processes.append(process)
+            output_paths.append(output)
+            launched.set()
+            return process
+
+        monkeypatch.setattr(asyncio, 'create_subprocess_exec', launch_child)
+
+        def observe_cleanup(path: Any, *args: Any, **kwargs: Any) -> None:
+            if output_paths and Path(path) == output_paths[0].parent:
+                child_status_at_cleanup.append(processes[0].returncode)
+            original_rmtree(path, *args, **kwargs)
+
+        monkeypatch.setattr(shutil, 'rmtree', observe_cleanup)
+        transport = httpx.ASGITransport(app=client.internal.app)
+        async with httpx.AsyncClient(transport=transport, base_url='http://test') as async_client:
+            task = asyncio.create_task(async_client.post('/recrypt_header_to_job_key', json={
+                'crypt4gh_header': VALID_HEADER, 'crypt4gh_compute_keypair_id': key_id,
+                'crypt4gh_job_public_key': job_public_key,
+            }))
+            try:
+                await asyncio.wait_for(launched.wait(), timeout=5)
+
+                async def wait_for_child() -> None:
+                    while output_paths[0].read_bytes() != b'child-ready':
+                        await asyncio.sleep(0.01)
+
+                await asyncio.wait_for(wait_for_child(), timeout=5)
+                directory = output_paths[0].parent
+                assert directory.is_dir() and processes[0].returncode is None
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert processes[0].returncode is not None
+                assert await asyncio.wait_for(processes[0].wait(), timeout=5) != 0
+                assert len(child_status_at_cleanup) == 1 and child_status_at_cleanup[0] is not None
+                assert not directory.exists()
+                assert _compute_key_index_path(settings, key_id).is_file()
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                for process in processes:
+                    if process.returncode is None:
+                        process.kill()
+                    await process.wait()
 
     asyncio.run(exercise())
 
