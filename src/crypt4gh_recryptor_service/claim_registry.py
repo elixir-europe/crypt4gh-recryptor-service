@@ -8,6 +8,10 @@ import os
 from pathlib import Path
 import tempfile
 
+from nacl.bindings import crypto_kx_server_session_keys
+from nacl.exceptions import CryptoError
+from nacl.public import PrivateKey
+
 
 class ClaimConflict(Exception):
     pass
@@ -28,6 +32,11 @@ def canonical_public_key(value: str) -> str:
         raise ValueError('Invalid Crypt4GH public key') from None
     if len(material) != 32:
         raise ValueError('Invalid Crypt4GH public key')
+    probe = PrivateKey.generate()
+    try:
+        crypto_kx_server_session_keys(bytes(probe.public_key), bytes(probe), material)
+    except CryptoError:
+        raise ValueError('Invalid Crypt4GH public key') from None
     encoded = base64.b64encode(material).decode('ascii')
     return f'-----BEGIN CRYPT4GH PUBLIC KEY-----\n{encoded}\n-----END CRYPT4GH PUBLIC KEY-----\n'
 
