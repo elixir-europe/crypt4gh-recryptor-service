@@ -148,6 +148,31 @@ Set each as an environment variable prefixed with `C4GH_RECRYPTOR_` (e.g.
 `C4GH_RECRYPTOR_KEYCLOAK_CLIENT_SECRET`), in `.env`, or in `c4gh_recryptor_compute/c4gh_config.yml`.
 Prefer the environment or `.env` for `keycloak_client_secret`. `use_https` must remain `true`.
 
+### Pulsar credential and job isolation risk
+
+The internal listener authenticates a holder of the pinned certificate's private key, not a
+particular program, user, or job. It does not authorize each recryption request against a Keycloak
+identity. A tool that obtains the private key and can reach the listener could call the recryption
+routes. A tool could also use that authority if it can invoke trusted code as an unrestricted
+recryption proxy. The compute header is sensitive authority: protect it as well as the key.
+
+The compute deployer must protect the client private key, compute headers, job files, and plaintext
+from other users' jobs. Only trusted Pulsar stage-in and output-encryption steps should be able to use
+the client key and invoke recryption. Before enabling the internal path, verify the effective trusted
+and tool identities, key permissions, all container mounts including system binds, network reachability,
+and controls on trusted invocation. File permissions do not isolate a tool running as the same
+identity, and a read-only mount still permits reads. Pin the dedicated client public leaf, not its CA;
+the certificate itself is not secret.
+
+For the SemSec demo, the pinned Galaxy revision puts compute headers and key references in the job's
+`configs` directory, which is included in its default Pulsar tool mounts. A tool with permission to
+read the plan could obtain the headers. The [Galaxy PR discussion](https://github.com/galaxyproject/galaxy/pull/23986#issuecomment-7187869472)
+describes this risk and a later mitigation; do not assume that mitigation is in the pinned revision.
+The demo's cross-job isolation, mounts, key access, and invocation controls remain unverified. Its
+playbook does not yet deliver the client credential or public leaf to the services. Do not enable the
+path until delivery and the runtime boundary are resolved and verified. Local listener tests do not
+establish those deployment controls.
+
 ## Compute-mode API
 
 Compute mode exposes three header-focused routes:
