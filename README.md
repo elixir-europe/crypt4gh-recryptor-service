@@ -6,6 +6,9 @@ Install mkcert (https://github.com/FiloSottile/mkcert), e.g.:
 
 `brew install mkcert`
 
+For local TLS trust, CA-key risks and possible future alternatives, see
+[TLS and mkcert](docs/tls-and-mkcert.md).
+
 Install crypt4gh-recryptor-service
 
 `pip install crypt4gh-recryptor-service`
