@@ -24,8 +24,10 @@ Origins must include the scheme and optional port, with no trailing slash or pat
 rejected. The default is an empty list, which disables cross-origin browser access until an origin is
 configured.
 
-Configure `keycloak_issuer`, `keycloak_client_id`, and `keycloak_callback_url` for the public
-Keycloak client. The callback must use HTTPS, match the registered URI exactly, and use the path
+Configure `keycloak_issuer` and `keycloak_client_id` for the public Keycloak client. The default
+callback is `https://localhost:61357/auth/callback`. You can omit `keycloak_callback_url` when
+the listener and registered URI match this default. Otherwise, set it to the registered URI for
+the listener. The callback must use HTTPS, match the registered URI exactly, and use the path
 `/auth/callback` or `/auth/callback/`. Set these values in
 `c4gh_recryptor_user/c4gh_config.yml`, `.env`, or environment variables with the
 `C4GH_RECRYPTOR_` prefix. Optional `keycloak_ca` and `compute_ca` settings name CA bundle files;

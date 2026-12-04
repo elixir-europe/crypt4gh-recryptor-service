@@ -175,7 +175,7 @@ class UserSettings(Settings):
     allowed_origins: list[str] = Field(default_factory=list)
     keycloak_issuer: str = ''
     keycloak_client_id: str = ''
-    keycloak_callback_url: str = ''
+    keycloak_callback_url: str = f'https://{DEFAULT_HOST}:{DEFAULT_PORT_USER}/auth/callback'
     keycloak_ca: str = ''
     compute_ca: str = ''
 
@@ -267,6 +267,8 @@ def get_yml_config_settings_callable(settings_cls: type[Settings]) -> C4ghSettin
         with open(yml_config_file_path) as f:
             ret = yaml.safe_load(f)
             if ret:
+                if settings_cls is UserSettings and ret.get('keycloak_callback_url') == '':
+                    del ret['keycloak_callback_url']
                 return ret
             return {}
 

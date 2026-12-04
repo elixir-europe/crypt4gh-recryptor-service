@@ -37,6 +37,7 @@ import httpx
 from nacl.public import PrivateKey
 from pydantic import ValidationError
 import pytest
+import yaml
 
 from crypt4gh_test_data import header_for, public_key_pem, session_keys
 from local_services import (bound_to_process_streams,
@@ -513,6 +514,24 @@ def user_service(
 ) -> Iterator[UserService]:
     with start_user_service() as service:
         yield service
+
+
+@pytest.mark.parametrize(('configured', 'override', 'expected'), [
+    ({}, {}, 'https://localhost:61357/auth/callback'),
+    ({'keycloak_callback_url': ''}, {}, 'https://localhost:61357/auth/callback'),
+    ({'keycloak_callback_url': ''},
+     {'keycloak_callback_url': 'https://example.test:1234/auth/callback'},
+     'https://example.test:1234/auth/callback'),
+], ids=['omitted', 'legacy-empty', 'explicit-override'])
+def test_callback_url_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                    configured: dict[str, str], override: dict[str, str],
+                                    expected: str) -> None:
+    state = tmp_path / 'c4gh_recryptor_user'
+    state.mkdir()
+    (state / 'c4gh_config.yml').write_text(yaml.safe_dump(configured))
+
+    with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, override) as settings:
+        assert cast(UserSettings, settings).keycloak_callback_url == expected
 
 
 def test_browser_opens_once_after_the_service_answers_https(
