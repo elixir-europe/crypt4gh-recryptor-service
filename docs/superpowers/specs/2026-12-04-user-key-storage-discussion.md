@@ -1,6 +1,6 @@
 # User-side key storage: preliminary discussion
 
-**Status:** Historical preliminary discussion. Later decisions and remaining questions are recorded in [the draft design](2026-12-04-user-key-storage-design.md). This record is not an approved design or implementation plan.
+**Status:** Historical preliminary discussion. Later decisions and remaining questions are recorded in [the approved design](2026-12-04-user-key-storage-design.md). This record is not an approved design or implementation plan.
 
 ## Context and scope
 
