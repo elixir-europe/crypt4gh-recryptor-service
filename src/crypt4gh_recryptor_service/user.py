@@ -27,11 +27,11 @@ async def info(settings: Annotated[UserSettings, Depends(get_user_settings)]) ->
 
 
 @router.post('/recrypt_header')
-async def recrypt_header(params: UserRecryptParams,
-                         settings: Annotated[UserSettings, Depends(get_user_settings)],
-                         request: Request,
-                         token: Annotated[str, Depends(require_user_sign_in)]
-                         ) -> UserRecryptResponse:
+async def recrypt_header(
+        params: UserRecryptParams,
+        settings: Annotated[UserSettings, Depends(get_user_settings)],
+        request: Request,
+        token: Annotated[str, Depends(require_user_sign_in)]) -> UserRecryptResponse:
 
     with request_staging_dir(settings.headers_dir) as directory:
         in_header_file = header_file_from_payload(directory, params.header)

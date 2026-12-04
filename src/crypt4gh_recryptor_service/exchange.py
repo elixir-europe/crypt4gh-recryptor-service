@@ -5,8 +5,8 @@ import httpx
 from pydantic import TypeAdapter, ValidationError
 
 
-async def fetch_compute_key_info(request: Request,
-                                 settings: UserSettings, token: str) -> ComputeKeyInfoResponse:
+async def fetch_compute_key_info(request: Request, settings: UserSettings,
+                                 token: str) -> ComputeKeyInfoResponse:
     with open(settings.user_public_key_path, 'r') as user_public_key:
         client = request.app.state.compute_client
 
@@ -14,8 +14,10 @@ async def fetch_compute_key_info(request: Request,
         payload = ComputeKeyInfoParams(crypt4gh_user_public_key=user_public_key.read())
 
         try:
-            response = await client.post(url, json=payload.model_dump(by_alias=True),
-                                         headers={'Authorization': f'Bearer {token}'})
+            response = await client.post(
+                url,
+                json=payload.model_dump(by_alias=True),
+                headers={'Authorization': f'Bearer {token}'})
             if response.status_code == 409:
                 try:
                     detail = response.json().get('detail')

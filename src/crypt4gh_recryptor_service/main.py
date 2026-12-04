@@ -68,7 +68,7 @@ def _setup_and_run(server_mode: ServerMode) -> None:
 
     run_in_subprocess(
         f'uvicorn --host {settings.host} --port {settings.port} '
-        f'{uvicorn_ssl_options}{"--reload " if settings.dev_mode else "--workers 4 "}'
+        f"{uvicorn_ssl_options}{'--reload ' if settings.dev_mode else '--workers 4 '}"
         f'--app-dir {Path(__file__).parent} {server_mode.value}:app',
         verbose=settings.dev_mode)
 

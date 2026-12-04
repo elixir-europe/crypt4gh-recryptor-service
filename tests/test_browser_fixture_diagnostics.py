@@ -3,9 +3,9 @@
 Docker and Keycloak are external to this check, so their process and HTTP boundaries are faked.
 """
 
-from pathlib import Path
 from hashlib import sha256
 import io
+from pathlib import Path
 import subprocess
 import threading
 from types import SimpleNamespace
@@ -18,8 +18,8 @@ from integration import test_keycloak_browser as browser_test
 
 def test_fallback_detection_does_not_print_sign_in_url(capsys):
     secret = b'synthetic-state'
-    output = io.BytesIO(b'https://keycloak.test/protocol/openid-connect/auth?state=' +
-                        secret + b'\n')
+    output = io.BytesIO(b'https://keycloak.test/protocol/openid-connect/auth?state=' + secret
+                        + b'\n')
     fallback = threading.Event()
 
     browser_test.detect_browser_fallback(output, fallback)
@@ -116,7 +116,9 @@ def test_compute_cleanup_does_not_mask_primary_error(tmp_path, tls, monkeypatch,
 
 
 @pytest.mark.parametrize('answer,ready,expected', [
-    ('y\n', True, True), ('n\n', True, False), ('', False, False),
+    ('y\n', True, True),
+    ('n\n', True, False),
+    ('', False, False),
 ])
 def test_browser_confirmation_is_bounded_and_requires_yes(monkeypatch, answer, ready, expected):
     class Terminal(io.StringIO):
@@ -124,7 +126,8 @@ def test_browser_confirmation_is_bounded_and_requires_yes(monkeypatch, answer, r
             return True
 
     terminal = Terminal(answer)
-    monkeypatch.setattr(browser_test.select, 'select',
+    monkeypatch.setattr(browser_test.select,
+                        'select',
                         lambda *args: ([terminal] if ready else [], [], []))
     assert browser_test.confirm_browser_opened(terminal, 1) is expected
 
@@ -138,11 +141,11 @@ def test_user_service_readiness_is_bounded():
         def get(self, url):
             return SimpleNamespace(status_code=200)
 
-    browser_test.wait_for_user_service(Client(), 'https://test.invalid',
-                                       SimpleNamespace(poll=lambda: None), timeout=1)
+    browser_test.wait_for_user_service(
+        Client(), 'https://test.invalid', SimpleNamespace(poll=lambda: None), timeout=1)
     with pytest.raises(pytest.fail.Exception):
-        browser_test.wait_for_user_service(Client(), 'https://test.invalid',
-                                           SimpleNamespace(poll=lambda: 1), timeout=1)
+        browser_test.wait_for_user_service(
+            Client(), 'https://test.invalid', SimpleNamespace(poll=lambda: 1), timeout=1)
 
 
 def test_manual_recryption_waits_for_sign_in_and_rejects_fallback():
@@ -156,15 +159,21 @@ def test_manual_recryption_waits_for_sign_in_and_rejects_fallback():
     process = SimpleNamespace(poll=lambda: None)
     fallback = threading.Event()
     response = browser_test.wait_for_manual_recryption(
-        Client(), 'https://test.invalid/recrypt_header', {'crypt4gh_header': 'synthetic'},
-        process, fallback, timeout=1)
+        Client(),
+        'https://test.invalid/recrypt_header', {'crypt4gh_header': 'synthetic'},
+        process,
+        fallback,
+        timeout=1)
     assert response.status_code == 200
 
     fallback.set()
     with pytest.raises(pytest.fail.Exception):
         browser_test.wait_for_manual_recryption(
-            Client(), 'https://test.invalid/recrypt_header', {'crypt4gh_header': 'synthetic'},
-            process, fallback, timeout=1)
+            Client(),
+            'https://test.invalid/recrypt_header', {'crypt4gh_header': 'synthetic'},
+            process,
+            fallback,
+            timeout=1)
 
 
 def test_manual_recryption_fails_on_timeout_without_exposing_payload():
@@ -174,9 +183,11 @@ def test_manual_recryption_fails_on_timeout_without_exposing_payload():
 
     with pytest.raises(pytest.fail.Exception) as error:
         browser_test.wait_for_manual_recryption(
-            Client(), 'https://test.invalid/recrypt_header',
-            {'crypt4gh_header': 'synthetic-secret'},
-            SimpleNamespace(poll=lambda: None), threading.Event(), timeout=0)
+            Client(),
+            'https://test.invalid/recrypt_header', {'crypt4gh_header': 'synthetic-secret'},
+            SimpleNamespace(poll=lambda: None),
+            threading.Event(),
+            timeout=0)
 
     assert 'timeout' in str(error.value).lower()
     assert 'synthetic-secret' not in str(error.value)
@@ -190,9 +201,11 @@ def test_manual_recryption_connection_error_does_not_leak_exception():
 
     with pytest.raises(pytest.fail.Exception) as error:
         browser_test.wait_for_manual_recryption(
-            Client(), 'https://test.invalid/recrypt_header',
-            {'crypt4gh_header': 'synthetic-secret'},
-            SimpleNamespace(poll=lambda: None), threading.Event(), timeout=1)
+            Client(),
+            'https://test.invalid/recrypt_header', {'crypt4gh_header': 'synthetic-secret'},
+            SimpleNamespace(poll=lambda: None),
+            threading.Event(),
+            timeout=1)
 
     assert 'synthetic-sensitive-detail' not in str(error.value)
     assert 'synthetic-secret' not in str(error.value)
@@ -207,9 +220,10 @@ def test_browser_sign_in_failure_does_not_disclose_authorization_url():
             raise RuntimeError(f'failed to open {url}')
 
     with pytest.raises(pytest.fail.Exception) as error:
-        browser_test.complete_browser_sign_in(
-            BrowserPage(), f'https://example.test/?state={secret}',
-            'https://localhost/auth/callback', RuntimeError)
+        browser_test.complete_browser_sign_in(BrowserPage(),
+                                              f'https://example.test/?state={secret}',
+                                              'https://localhost/auth/callback',
+                                              RuntimeError)
 
     assert secret not in str(error.value)
     assert error.value.__context__ is None
@@ -287,8 +301,10 @@ def test_successful_docker_steps_report_progress_without_exposing_arguments(monk
     assert marker not in output
 
 
-def test_compute_listener_reports_safe_startup_and_shutdown_progress(
-        tmp_path, tls, monkeypatch, capsys):
+def test_compute_listener_reports_safe_startup_and_shutdown_progress(tmp_path,
+                                                                     tls,
+                                                                     monkeypatch,
+                                                                     capsys):
     class Client:
         def __enter__(self):
             return self
@@ -317,8 +333,8 @@ def test_docker_failure_names_operation_without_disclosing_output(monkeypatch, o
     marker = 'synthetic-sensitive-docker-output'
 
     def docker(args, **kwargs):
-        raise subprocess.CalledProcessError(1, args, output=marker,
-                                            stderr=f'No such file or directory: {marker}')
+        raise subprocess.CalledProcessError(
+            1, args, output=marker, stderr=f'No such file or directory: {marker}')
 
     monkeypatch.setattr(browser_test.subprocess, 'run', docker)
 
@@ -365,14 +381,17 @@ def test_keycloak_starts_with_fixture_files_when_host_bind_mounts_are_unavailabl
             copied_key = files.get('/opt/keycloak/conf/server-key.pem', b'')
             assert sha256(copied_key).digest() == sha256(tls.server_key.read_bytes()).digest()
             assert b'recryptor-test' in files.get('/opt/keycloak/data/import/realm.json', b'')
-            return SimpleNamespace(status_code=200,
-                                   json=lambda: {'issuer': 'https://127.0.0.1:12345/realms/'
-                                                           'recryptor-test'})
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {'issuer': 'https://127.0.0.1:12345/realms/'
+                                        'recryptor-test'})
 
     monkeypatch.setattr(browser_test.subprocess, 'run', docker)
     monkeypatch.setattr(browser_test.httpx, 'Client', KeycloakClient)
 
-    with browser_test.keycloak_container(tmp_path, tls, 12345,
+    with browser_test.keycloak_container(tmp_path,
+                                         tls,
+                                         12345,
                                          'https://localhost:12346/auth/callback') as issuer:
         assert issuer == 'https://127.0.0.1:12345/realms/recryptor-test'
 
@@ -396,7 +415,9 @@ def test_copy_failure_cleans_up_created_keycloak_without_disclosing_output(
     monkeypatch.setattr(browser_test.subprocess, 'run', docker)
 
     with pytest.raises(pytest.fail.Exception) as error:
-        with browser_test.keycloak_container(tmp_path, tls, 12345,
+        with browser_test.keycloak_container(tmp_path,
+                                             tls,
+                                             12345,
                                              'https://localhost:12346/auth/callback'):
             pytest.fail('a failed copy must not start Keycloak')
 
@@ -418,7 +439,9 @@ def test_cleanup_failure_does_not_hide_copy_failure(tmp_path, tls, monkeypatch, 
     monkeypatch.setattr(browser_test.subprocess, 'run', docker)
 
     with pytest.raises(pytest.fail.Exception) as error:
-        with browser_test.keycloak_container(tmp_path, tls, 12345,
+        with browser_test.keycloak_container(tmp_path,
+                                             tls,
+                                             12345,
                                              'https://localhost:12346/auth/callback'):
             pytest.fail('a failed copy must not start Keycloak')
 
@@ -440,7 +463,9 @@ def test_realm_copy_failure_identifies_input_without_exposing_paths(tmp_path, tl
     monkeypatch.setattr(browser_test.subprocess, 'run', docker)
 
     with pytest.raises(pytest.fail.Exception) as error:
-        with browser_test.keycloak_container(tmp_path, tls, 12345,
+        with browser_test.keycloak_container(tmp_path,
+                                             tls,
+                                             12345,
                                              'https://localhost:12346/auth/callback'):
             pytest.fail('a failed copy must not start Keycloak')
 
@@ -478,7 +503,9 @@ def test_interrupted_startup_reports_safe_keycloak_diagnostics_and_cleans_up(
     monkeypatch.setattr(browser_test.httpx, 'Client', InterruptedClient)
 
     with pytest.raises(KeyboardInterrupt):
-        with browser_test.keycloak_container(tmp_path, tls, 12345,
+        with browser_test.keycloak_container(tmp_path,
+                                             tls,
+                                             12345,
                                              'https://localhost:12346/auth/callback'):
             pytest.fail('the interrupted startup must not yield')
 
@@ -494,8 +521,8 @@ def test_interrupted_startup_reports_connection_failure_when_logs_are_unavailabl
     marker = 'synthetic-secret-in-errors'
 
     def docker(args, **kwargs):
-        return SimpleNamespace(stdout=marker, stderr=marker,
-                               returncode=1 if args[1] == 'logs' else 0)
+        return SimpleNamespace(
+            stdout=marker, stderr=marker, returncode=1 if args[1] == 'logs' else 0)
 
     class DisconnectedClient:
         def __init__(self, **kwargs):
@@ -518,7 +545,9 @@ def test_interrupted_startup_reports_connection_failure_when_logs_are_unavailabl
     monkeypatch.setattr(browser_test.time, 'sleep', lambda _: None)
 
     with pytest.raises(KeyboardInterrupt):
-        with browser_test.keycloak_container(tmp_path, tls, 12345,
+        with browser_test.keycloak_container(tmp_path,
+                                             tls,
+                                             12345,
                                              'https://localhost:12346/auth/callback'):
             pytest.fail('the interrupted startup must not yield')
 

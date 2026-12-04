@@ -93,8 +93,8 @@ def claim(directory: Path, key: str, issuer: str, subject: str) -> None:
                 raise ClaimConflict
             if owner is None:
                 snapshot[key] = [issuer, subject]
-                with tempfile.NamedTemporaryFile(mode='w', encoding='utf8', dir=directory,
-                                                 delete=False) as output:
+                with tempfile.NamedTemporaryFile(
+                        mode='w', encoding='utf8', dir=directory, delete=False) as output:
                     temporary = output.name
                     json.dump(snapshot, output)
                     output.flush()
