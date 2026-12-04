@@ -15,15 +15,16 @@ from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                get_compute_settings,
                                                ServerMode,
-                                               setup_files)
+                                               setup_files,
+                                               VERSION)
 import crypt4gh_recryptor_service.crypt as crypt_module
 from crypt4gh_recryptor_service.storage import ComputeKeyPairIndexFile, HeaderFile
 from crypt4gh_recryptor_service.util import ensure_dirs
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import httpx
-import pytest
 from nacl.public import PrivateKey
+import pytest
 
 from crypt4gh_test_data import public_key_pem
 
@@ -183,8 +184,10 @@ def test_job_recryption_removes_request_files_but_keeps_compute_key_state(
     key_id = key_info['crypt4gh_compute_keypair_id']
     staged_paths: list[Path] = []
 
-    async def inspect_recryption(in_header_file: HeaderFile, decryption_key_path: Path,
-                                 encryption_key_path: Path, **kwargs: Any) -> SimpleNamespace:
+    async def inspect_recryption(in_header_file: HeaderFile,
+                                 decryption_key_path: Path,
+                                 encryption_key_path: Path,
+                                 **kwargs: Any) -> SimpleNamespace:
         assert in_header_file.path.is_file()
         assert encryption_key_path.is_file()
         assert decryption_key_path.is_file()
@@ -192,11 +195,13 @@ def test_job_recryption_removes_request_files_but_keeps_compute_key_state(
         return SimpleNamespace(content=RECRYPTED_HEADER)
 
     monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', inspect_recryption)
-    response = client.post('/recrypt_header_to_job_key', json={
-        'crypt4gh_header': VALID_HEADER,
-        'crypt4gh_compute_keypair_id': key_id,
-        'crypt4gh_job_public_key': job_public_key,
-    })
+    response = client.post(
+        '/recrypt_header_to_job_key',
+        json={
+            'crypt4gh_header': VALID_HEADER,
+            'crypt4gh_compute_keypair_id': key_id,
+            'crypt4gh_job_public_key': job_public_key,
+        })
 
     assert response.status_code == 200
     assert response.json()['crypt4gh_header'] == RECRYPTED_HEADER
@@ -219,8 +224,10 @@ def test_overlapping_job_requests_have_independent_private_staging(
         releases = [asyncio.Event(), asyncio.Event()]
         directories: list[Path] = []
 
-        async def hold_command(in_header_file: HeaderFile, decryption_key_path: Path,
-                               encryption_key_path: Path, **kwargs: Any) -> SimpleNamespace:
+        async def hold_command(in_header_file: HeaderFile,
+                               decryption_key_path: Path,
+                               encryption_key_path: Path,
+                               **kwargs: Any) -> SimpleNamespace:
             index = len(directories)
             directory = in_header_file.path.parent
             assert directory == encryption_key_path.parent
@@ -234,12 +241,17 @@ def test_overlapping_job_requests_have_independent_private_staging(
             return SimpleNamespace(content=RECRYPTED_HEADER)
 
         monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', hold_command)
-        payload = {'crypt4gh_header': VALID_HEADER, 'crypt4gh_compute_keypair_id': key_id,
-                   'crypt4gh_job_public_key': job_public_key}
+        payload = {
+            'crypt4gh_header': VALID_HEADER,
+            'crypt4gh_compute_keypair_id': key_id,
+            'crypt4gh_job_public_key': job_public_key
+        }
         transport = httpx.ASGITransport(app=client.internal.app)
         async with httpx.AsyncClient(transport=transport, base_url='http://test') as async_client:
-            tasks = [asyncio.create_task(async_client.post('/recrypt_header_to_job_key', json=payload))
-                     for _ in range(2)]
+            tasks = [
+                asyncio.create_task(async_client.post('/recrypt_header_to_job_key', json=payload))
+                for _ in range(2)
+            ]
             try:
                 await asyncio.wait_for(started.wait(), timeout=5)
                 assert directories[0] != directories[1]
@@ -269,17 +281,22 @@ def test_user_recryption_removes_request_header_but_keeps_key_state(
     staged_paths: list[Path] = []
 
     # Control the command to inspect the real input before the route cleans it up.
-    async def inspect_recryption(in_header_file: HeaderFile, decryption_key_path: Path,
-                                 encryption_key_path: Path, **kwargs: Any) -> SimpleNamespace:
+    async def inspect_recryption(in_header_file: HeaderFile,
+                                 decryption_key_path: Path,
+                                 encryption_key_path: Path,
+                                 **kwargs: Any) -> SimpleNamespace:
         assert in_header_file.path.is_file()
         assert decryption_key_path.is_file() and encryption_key_path.is_file()
         staged_paths.append(in_header_file.path)
         return SimpleNamespace(content=RECRYPTED_HEADER)
 
     monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', inspect_recryption)
-    response = client.post('/recrypt_header_to_user_key', json={
-        'crypt4gh_header': VALID_HEADER, 'crypt4gh_compute_keypair_id': key_id,
-    })
+    response = client.post(
+        '/recrypt_header_to_user_key',
+        json={
+            'crypt4gh_header': VALID_HEADER,
+            'crypt4gh_compute_keypair_id': key_id,
+        })
     assert response.status_code == 200
     assert response.json()['crypt4gh_header'] == RECRYPTED_HEADER
     assert len(staged_paths) == 1 and not staged_paths[0].exists()
@@ -313,10 +330,13 @@ def test_cleanup_failure_does_not_expose_sensitive_details(
         with monkeypatch.context() as patch:
             patch.setattr(shutil, 'rmtree', fail_removal)
             with pytest.raises(RuntimeError) as error:
-                client.post('/recrypt_header_to_job_key', json={
-                    'crypt4gh_header': VALID_HEADER, 'crypt4gh_compute_keypair_id': key_id,
-                    'crypt4gh_job_public_key': job_public_key,
-                })
+                client.post(
+                    '/recrypt_header_to_job_key',
+                    json={
+                        'crypt4gh_header': VALID_HEADER,
+                        'crypt4gh_compute_keypair_id': key_id,
+                        'crypt4gh_job_public_key': job_public_key,
+                    })
         assert len(staged) == 2 and all(path.is_file() for path in staged)
         rendered = ''.join(traceback.format_exception(error.value))
         assert 'cleanup' in rendered.lower()
@@ -331,7 +351,8 @@ def test_failed_or_cancelled_job_recryption_cleans_only_its_files(
         configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
         user_public_key: Annotated[str, pytest.fixture],
         job_public_key: Annotated[str, pytest.fixture],
-        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture], cancel: bool) -> None:
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
+        cancel: bool) -> None:
     client, settings = configured_client
     key_id = _issue_compute_key(client, user_public_key)['crypt4gh_compute_keypair_id']
 
@@ -352,10 +373,14 @@ def test_failed_or_cancelled_job_recryption_cleans_only_its_files(
         monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', failing_command)
         transport = httpx.ASGITransport(app=client.internal.app)
         async with httpx.AsyncClient(transport=transport, base_url='http://test') as async_client:
-            task = asyncio.create_task(async_client.post('/recrypt_header_to_job_key', json={
-                'crypt4gh_header': VALID_HEADER, 'crypt4gh_compute_keypair_id': key_id,
-                'crypt4gh_job_public_key': job_public_key,
-            }))
+            task = asyncio.create_task(
+                async_client.post(
+                    '/recrypt_header_to_job_key',
+                    json={
+                        'crypt4gh_header': VALID_HEADER,
+                        'crypt4gh_compute_keypair_id': key_id,
+                        'crypt4gh_job_public_key': job_public_key,
+                    }))
             await asyncio.wait_for(started.wait(), timeout=5)
             if cancel:
                 task.cancel()
@@ -409,10 +434,14 @@ def test_cancelling_real_runner_stops_child_before_removing_staging(
         monkeypatch.setattr(shutil, 'rmtree', observe_cleanup)
         transport = httpx.ASGITransport(app=client.internal.app)
         async with httpx.AsyncClient(transport=transport, base_url='http://test') as async_client:
-            task = asyncio.create_task(async_client.post('/recrypt_header_to_job_key', json={
-                'crypt4gh_header': VALID_HEADER, 'crypt4gh_compute_keypair_id': key_id,
-                'crypt4gh_job_public_key': job_public_key,
-            }))
+            task = asyncio.create_task(
+                async_client.post(
+                    '/recrypt_header_to_job_key',
+                    json={
+                        'crypt4gh_header': VALID_HEADER,
+                        'crypt4gh_compute_keypair_id': key_id,
+                        'crypt4gh_job_public_key': job_public_key,
+                    }))
             try:
                 await asyncio.wait_for(launched.wait(), timeout=5)
 
@@ -454,6 +483,41 @@ def test_get_compute_key_info_returns_timezone_aware_expiration(
 
     assert expiration.tzinfo is not None
     assert expiration.utcoffset() is not None
+
+
+def test_info_reports_service_name_version_and_mode(
+        configured_client: Annotated[tuple[ComputeClients, ComputeSettings],
+                                     pytest.fixture]) -> None:
+    client, settings = configured_client
+
+    response = client.public.get('/info')
+
+    assert response.status_code == 200
+    assert response.json() == {
+        'name': 'crypt4gh-recryptor-service',
+        'version': VERSION,
+        'mode': settings.dev_mode,
+    }
+
+
+def test_get_compute_key_info_fails_closed_when_only_one_key_file_exists(
+        configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+        user_public_key: Annotated[str, pytest.fixture]) -> None:
+    # The key pair is half-written: the public key exists, the private key does not. The route
+    # must not serve the key and must not leak the key pair id in its response.
+    client, settings = configured_client
+    info = _issue_compute_key(client, user_public_key)
+    key_id = info['crypt4gh_compute_keypair_id']
+    private_key = next(settings.compute_keys_dir.rglob(f'{key_id}.priv'))
+    private_key.unlink()
+    assert private_key.parent.joinpath(f'{key_id}.pub').is_file()
+
+    response = client.post(
+        '/get_compute_key_info', json={'crypt4gh_user_public_key': user_public_key})
+
+    assert response.status_code == 500
+    assert 'crypt4gh_compute_public_key' not in response.text
+    assert key_id not in response.text
 
 
 def test_recrypt_header_to_user_key_backfills_key_id_index(
