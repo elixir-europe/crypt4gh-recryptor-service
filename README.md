@@ -168,9 +168,13 @@ For the SemSec demo, the pinned Galaxy revision puts compute headers and key ref
 `configs` directory, which is included in its default Pulsar tool mounts. A tool with permission to
 read the plan could obtain the headers. The [Galaxy PR discussion](https://github.com/galaxyproject/galaxy/pull/23986#issuecomment-7187869472)
 describes this risk and a later mitigation; do not assume that mitigation is in the pinned revision.
-The demo's cross-job isolation, mounts, key access, and invocation controls remain unverified. Its
-playbook does not yet deliver the client credential or public leaf to the services. Do not enable the
-path until delivery and the runtime boundary are resolved. After separately authorized deployment,
+The SemSec playbook prepares opt-in tasks to deliver the client key and certificate to Pulsar and
+the public leaf to the recryptor. A normal PKI run does not select these tasks; delivery requires
+separate authorization. The Galaxy destination configuration names the Pulsar client files and
+private listener. These are prepared changes, not evidence of deployment or successful delivery. The
+operator handoff is a proposal pending independent review. The demo's cross-job isolation, mounts,
+key access, and invocation controls remain unverified. Do not enable the path until delivery and the
+runtime boundary are resolved. After separately authorized deployment,
 operators must verify delivery and the boundary using the [deployment checks](docs/superpowers/plans/2026-11-26-keycloak-recryptor-auth.md#task-4-verify-and-record-the-supported-deployment).
 Do not report the boundary as verified or make an end-to-end security claim until those checks pass.
 Local listener tests do not establish those deployment controls.
