@@ -158,8 +158,8 @@ recryption proxy. The compute header is sensitive authority: protect it as well 
 
 The compute deployer must protect the client private key, compute headers, job files, and plaintext
 from other users' jobs. Only trusted Pulsar stage-in and output-encryption steps should be able to use
-the client key and invoke recryption. Before enabling the internal path, verify the effective trusted
-and tool identities, key permissions, all container mounts including system binds, network reachability,
+the client key and invoke recryption. Before enabling the internal path, identify the effective trusted
+and tool identities, key path and permissions, all container mounts including system binds, network reachability,
 and controls on trusted invocation. File permissions do not isolate a tool running as the same
 identity, and a read-only mount still permits reads. Pin the dedicated client public leaf, not its CA;
 the certificate itself is not secret.
@@ -170,8 +170,10 @@ read the plan could obtain the headers. The [Galaxy PR discussion](https://githu
 describes this risk and a later mitigation; do not assume that mitigation is in the pinned revision.
 The demo's cross-job isolation, mounts, key access, and invocation controls remain unverified. Its
 playbook does not yet deliver the client credential or public leaf to the services. Do not enable the
-path until delivery and the runtime boundary are resolved and verified. Local listener tests do not
-establish those deployment controls.
+path until delivery and the runtime boundary are resolved. After separately authorized deployment,
+operators must verify delivery and the boundary using the [deployment checks](docs/superpowers/plans/2026-11-26-keycloak-recryptor-auth.md#task-4-verify-and-record-the-supported-deployment).
+Do not report the boundary as verified or make an end-to-end security claim until those checks pass.
+Local listener tests do not establish those deployment controls.
 
 ## Compute-mode API
 
