@@ -500,17 +500,19 @@ def test_info_reports_service_name_version_and_mode(
     }
 
 
+@pytest.mark.parametrize(('missing_suffix', 'remaining_suffix'), [('priv', 'pub'), ('pub', 'priv')])
 def test_get_compute_key_info_fails_closed_when_only_one_key_file_exists(
         configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
-        user_public_key: Annotated[str, pytest.fixture]) -> None:
-    # The key pair is half-written: the public key exists, the private key does not. The route
-    # must not serve the key and must not leak the key pair id in its response.
+        user_public_key: Annotated[str, pytest.fixture],
+        missing_suffix: str,
+        remaining_suffix: str) -> None:
+    # An incomplete key pair must not be served or leak its key pair id.
     client, settings = configured_client
     info = _issue_compute_key(client, user_public_key)
     key_id = info['crypt4gh_compute_keypair_id']
-    private_key = next(settings.compute_keys_dir.rglob(f'{key_id}.priv'))
-    private_key.unlink()
-    assert private_key.parent.joinpath(f'{key_id}.pub').is_file()
+    missing_key = next(settings.compute_keys_dir.rglob(f'{key_id}.{missing_suffix}'))
+    missing_key.unlink()
+    assert missing_key.parent.joinpath(f'{key_id}.{remaining_suffix}').is_file()
 
     response = client.post(
         '/get_compute_key_info', json={'crypt4gh_user_public_key': user_public_key})
