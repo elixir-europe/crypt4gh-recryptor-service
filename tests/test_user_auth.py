@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -29,7 +30,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import crypt4gh.keys
 from crypt4gh_recryptor_service import user_server
-from crypt4gh_recryptor_service.config import ServerMode, UserSettings
+from crypt4gh_recryptor_service.config import ServerMode, UserSettings, VERSION
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
 from cryptography.hazmat.primitives import serialization
 import httpx
@@ -536,8 +537,8 @@ def test_sign_in_url_requests_authorization_code_with_s256_pkce(
 @pytest.mark.parametrize('callback_path', ['/auth/callback/'])
 def test_callback_with_trailing_slash_is_preserved_and_served(
         user_service: Annotated[UserService, pytest.fixture]) -> None:
-    assert _query(user_service.browser.urls[0])['redirect_uri'] == (
-        f'{user_service.url}/auth/callback/')
+    assert _query(
+        user_service.browser.urls[0])['redirect_uri'] == (f'{user_service.url}/auth/callback/')
     assert user_service.complete_sign_in().status_code == 200
     assert user_service.recrypt().status_code == 200
 
@@ -587,6 +588,49 @@ def test_user_command_opens_one_sign_in_and_serves_recryption_after_it(
         assert _recrypted_session_keys(response,
                                        mock_compute_key_info_endpoint.private_key) == [session_key]
         assert len(browser.urls) == 1, 'every worker would open its own sign-in'
+    finally:
+        stop_process_group(process)
+
+
+def test_user_command_generates_the_user_keypair_when_absent(
+        tmp_path: Annotated[Path, pytest.fixture],
+        tls: Annotated[TlsMaterial, pytest.fixture],
+        port: Annotated[int, pytest.fixture],
+        mock_keycloak_authorization_code_flow: Annotated[MockKeycloakAuthorizationCodeFlow,
+                                                         pytest.fixture],
+        mock_compute_key_info_endpoint: Annotated[MockComputeKeyInfoEndpoint, pytest.fixture],
+        user_settings: Annotated[UserSettings, pytest.fixture],
+        user_settings_values: Annotated[dict[str, str], pytest.fixture]) -> None:
+    # The user_settings fixture has already copied a key pair into the working directory; remove
+    # it so the command must generate one itself, as it would on first start.
+    private_key = user_settings.user_private_key_path
+    public_key = user_settings.user_public_key_path
+    private_key.unlink(missing_ok=True)
+    public_key.unlink(missing_ok=True)
+    assert not private_key.exists() and not public_key.exists()
+
+    browser = CommandBrowser(tmp_path)
+    environment = (
+        environment_without_settings() | as_environment(user_settings_values) | {
+            'BROWSER': str(browser.command)
+        })
+    process = start_service_command(tmp_path, 'user', environment, subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 20
+        while not browser.urls and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert browser.urls
+        assert private_key.is_file() and public_key.is_file()
+        session_key = os.urandom(32)
+
+        signed_in = _follow_redirect(
+            tls, mock_keycloak_authorization_code_flow.authorize(browser.urls[0]))
+        response = _recrypt(tls, f'https://127.0.0.1:{port}', public_key, session_key)
+
+        assert signed_in.status_code == 200
+        assert response.status_code == 200
+        assert _recrypted_session_keys(response,
+                                       mock_compute_key_info_endpoint.private_key) == [session_key]
     finally:
         stop_process_group(process)
 
@@ -707,7 +751,9 @@ def test_recognized_claim_conflict_gives_fixed_guidance_without_upstream_details
     assert user_service.complete_sign_in().status_code == 200
     user_service.compute.error_status = 409
     user_service.compute.error_payload = {
-        'detail': {'code': 'key_claim_conflict', 'message': COMPUTE_ERROR_MARKER}
+        'detail': {
+            'code': 'key_claim_conflict', 'message': COMPUTE_ERROR_MARKER
+        }
     }
     response = user_service.recrypt()
     text = response.text.lower()
@@ -758,20 +804,21 @@ def test_unverified_keycloak_certificate_fails_sign_in(
     assert user_service.compute.authorizations == []
 
 
-@pytest.mark.parametrize('tampering', [
-    {
-        'state': 'unmatched-state'
-    },
-    {
-        'state': 'unmatched-é'
-    },
-    {
-        'state': None
-    },
-    {
-        'code': None
-    },
-])
+@pytest.mark.parametrize('tampering',
+                         [
+                             {
+                                 'state': 'unmatched-state'
+                             },
+                             {
+                                 'state': 'unmatched-é'
+                             },
+                             {
+                                 'state': None
+                             },
+                             {
+                                 'code': None
+                             },
+                         ])
 def test_unmatched_or_incomplete_callback_is_rejected_and_sign_in_stays_pending(
         user_service: Annotated[UserService, pytest.fixture], tampering: dict[str,
                                                                               str | None]) -> None:
@@ -834,6 +881,19 @@ def test_no_request_starts_a_sign_in(user_service: Annotated[UserService, pytest
 
     assert set(statuses.values()) == {404}
     assert len(user_service.browser.urls) == 1
+
+
+def test_info_reports_service_name_version_and_mode(
+        user_service: Annotated[UserService, pytest.fixture]) -> None:
+    with user_service.client() as client:
+        response = client.get(f'{user_service.url}/info')
+
+    assert response.status_code == 200
+    assert response.json() == {
+        'name': 'crypt4gh-recryptor-service',
+        'version': VERSION,
+        'mode': False,
+    }
 
 
 def test_tokens_are_not_written_to_disk(

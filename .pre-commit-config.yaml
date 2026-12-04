@@ -23,7 +23,7 @@ repos:
         name: "yapf"
         additional_dependencies: [toml]
         args: [ '--style', 'pyproject.toml', '--in-place' ]
-        stages: [ commit ]
+        stages: [ pre-commit ]
         types: [ python ]
       - id: yapf
         name: "yapf (check)"
@@ -36,7 +36,7 @@ repos:
     hooks:
       - id: isort
         name: isort
-        stages: [ commit ]
+        stages: [ pre-commit ]
         types: [ python ]
       - id: isort
         name: isort (check)
