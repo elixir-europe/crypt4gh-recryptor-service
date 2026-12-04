@@ -1,9 +1,8 @@
 """Exercise compute configuration persistence across fresh settings loads."""
 
+from crypt4gh_recryptor_service.config import get_compute_settings, ServerMode, setup_files
 import pytest
 import yaml
-
-from crypt4gh_recryptor_service.config import get_compute_settings, ServerMode, setup_files
 
 
 @pytest.fixture(autouse=True)
@@ -23,8 +22,8 @@ def test_yaml_secret_survives_repeated_startup_and_environment_override(tmp_path
 
     setup_files(ServerMode.COMPUTE)
     assert get_compute_settings().keycloak_client_secret == 'environment-test-secret'
-    assert (yaml.safe_load(config_file.read_text()).get('keycloak_client_secret')
-            == 'yaml-test-secret')
+    assert (yaml.safe_load(
+        config_file.read_text()).get('keycloak_client_secret') == 'yaml-test-secret')
 
     monkeypatch.delenv('C4GH_RECRYPTOR_KEYCLOAK_CLIENT_SECRET')
     get_compute_settings.cache_clear()
@@ -32,8 +31,8 @@ def test_yaml_secret_survives_repeated_startup_and_environment_override(tmp_path
     get_compute_settings.cache_clear()
 
     assert get_compute_settings().keycloak_client_secret == 'yaml-test-secret'
-    assert (yaml.safe_load(config_file.read_text()).get('keycloak_client_secret')
-            == 'yaml-test-secret')
+    assert (yaml.safe_load(
+        config_file.read_text()).get('keycloak_client_secret') == 'yaml-test-secret')
 
 
 @pytest.mark.parametrize('source', ['environment', 'dotenv'])

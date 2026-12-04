@@ -17,7 +17,7 @@ from crypt4gh_recryptor_service.config import get_user_settings, UserSettings
 from crypt4gh_recryptor_service.user import router
 from fastapi import FastAPI, HTTPException, Request
 import httpx
-from pydantic import BaseModel, ConfigDict, FilePath, field_validator, StringConstraints
+from pydantic import BaseModel, ConfigDict, field_validator, FilePath, StringConstraints
 import uvicorn
 
 
@@ -44,8 +44,8 @@ class UserAuthConfig(BaseModel):
             port = parsed.port
         except ValueError:
             raise ValueError('Invalid HTTPS URL') from None
-        if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
-                or parsed.query or parsed.fragment or (port is not None and port == 0)):
+        if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or
+                parsed.query or parsed.fragment or (port is not None and port == 0)):
             raise ValueError('Invalid HTTPS URL')
         return value
 
@@ -74,9 +74,13 @@ class SignIn:
         digest = sha256(self.verifier.encode()).digest()
         challenge = base64.urlsafe_b64encode(digest).rstrip(b'=').decode()
         return self.config.keycloak_issuer + '/protocol/openid-connect/auth?' + urlencode({
-            'response_type': 'code', 'client_id': self.config.keycloak_client_id,
-            'redirect_uri': self.config.keycloak_callback_url, 'scope': 'openid',
-            'state': self.state, 'code_challenge': challenge, 'code_challenge_method': 'S256',
+            'response_type': 'code',
+            'client_id': self.config.keycloak_client_id,
+            'redirect_uri': self.config.keycloak_callback_url,
+            'scope': 'openid',
+            'state': self.state,
+            'code_challenge': challenge,
+            'code_challenge_method': 'S256',
         })
 
     def valid_token(self) -> str | None:
@@ -88,8 +92,8 @@ class SignIn:
         state = request.query_params.get('state')
         code = request.query_params.get('code')
         error = request.query_params.get('error')
-        if (not self.state or not state or not state.isascii()
-                or not secrets.compare_digest(state, self.state)):
+        if (not self.state or not state or not state.isascii() or
+                not secrets.compare_digest(state, self.state)):
             raise HTTPException(400, 'Invalid sign-in response')
         if not code and not error:
             raise HTTPException(400, 'Invalid sign-in response')
@@ -100,17 +104,21 @@ class SignIn:
         exchange_started = time.monotonic()
         try:
             token_url = self.config.keycloak_issuer + '/protocol/openid-connect/token'
-            response = await client.post(token_url,
-                                         data={'grant_type': 'authorization_code', 'code': code,
-                                               'client_id': self.config.keycloak_client_id,
-                                               'redirect_uri': self.config.keycloak_callback_url,
-                                               'code_verifier': verifier})
+            response = await client.post(
+                token_url,
+                data={
+                    'grant_type': 'authorization_code',
+                    'code': code,
+                    'client_id': self.config.keycloak_client_id,
+                    'redirect_uri': self.config.keycloak_callback_url,
+                    'code_verifier': verifier
+                })
             response.raise_for_status()
             payload = response.json()
             token, lifetime = payload['access_token'], payload['expires_in']
-            if (not isinstance(token, str) or not token or isinstance(lifetime, bool)
-                    or not isinstance(lifetime, (int, float)) or not math.isfinite(lifetime)
-                    or lifetime <= 0 or payload.get('token_type', '').lower() != 'bearer'):
+            if (not isinstance(token, str) or not token or isinstance(lifetime, bool) or
+                    not isinstance(lifetime, (int, float)) or not math.isfinite(lifetime) or
+                    lifetime <= 0 or payload.get('token_type', '').lower() != 'bearer'):
                 raise ValueError('Invalid token response')
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
             raise HTTPException(502, 'Sign-in failed') from None
@@ -134,8 +142,8 @@ def create_service(settings: UserSettings) -> UserService:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        keycloak_client = httpx.AsyncClient(verify=_tls_context(config.keycloak_ca),
-                                            trust_env=False)
+        keycloak_client = httpx.AsyncClient(
+            verify=_tls_context(config.keycloak_ca), trust_env=False)
         compute_client = httpx.AsyncClient(verify=_tls_context(config.compute_ca), trust_env=False)
         async with keycloak_client as keycloak, compute_client as compute:
             app.state.keycloak_client = keycloak
@@ -153,9 +161,13 @@ def create_service(settings: UserSettings) -> UserService:
         await sign_in.callback(request, request.app.state.keycloak_client)
         return {'detail': 'Sign-in complete'}
 
-    server_config = uvicorn.Config(app, host=settings.host, port=settings.port,
-                                   ssl_certfile=str(settings.certfile_path),
-                                   ssl_keyfile=str(settings.keyfile_path), access_log=False)
+    server_config = uvicorn.Config(
+        app,
+        host=settings.host,
+        port=settings.port,
+        ssl_certfile=str(settings.certfile_path),
+        ssl_keyfile=str(settings.keyfile_path),
+        access_log=False)
     server = uvicorn.Server(server_config)
     return UserService(server, sign_in)
 

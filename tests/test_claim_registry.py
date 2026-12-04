@@ -8,7 +8,9 @@ import subprocess
 import sys
 import time
 
-from crypt4gh_recryptor_service.claim_registry import (canonical_public_key, claim, ClaimConflict,
+from crypt4gh_recryptor_service.claim_registry import (canonical_public_key,
+                                                       claim,
+                                                       ClaimConflict,
                                                        RegistryUnavailable)
 from nacl.public import PrivateKey
 import pytest
@@ -47,8 +49,8 @@ def test_unreadable_snapshot_fails_closed(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('material', [bytes(32), b'\x01' + bytes(31)])
-def test_snapshot_with_unusable_key_fails_closed_without_changes(
-        tmp_path: Path, material: bytes) -> None:
+def test_snapshot_with_unusable_key_fails_closed_without_changes(tmp_path: Path,
+                                                                 material: bytes) -> None:
     invalid = ('-----BEGIN CRYPT4GH PUBLIC KEY-----\n' + base64.b64encode(material).decode('ascii')
                + '\n-----END CRYPT4GH PUBLIC KEY-----\n')
     existing = public_key_pem(PrivateKey.generate())
@@ -111,9 +113,19 @@ except ClaimConflict:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             for index in range(2):
-                processes.append(subprocess.Popen(
-                    [sys.executable, '-c', script, str(tmp_path), str(marker_paths[index]),
-                     keys[index], f'user-{index}'], stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+                processes.append(
+                    subprocess.Popen(
+                        [
+                            sys.executable,
+                            '-c',
+                            script,
+                            str(tmp_path),
+                            str(marker_paths[index]),
+                            keys[index],
+                            f'user-{index}'
+                        ],
+                        stdout=subprocess.PIPE,  # noqa: E126
+                        stderr=subprocess.PIPE))
             deadline = time.monotonic() + 10
             while not all(path.exists() for path in marker_paths) and time.monotonic() < deadline:
                 if any(process.poll() is not None for process in processes):

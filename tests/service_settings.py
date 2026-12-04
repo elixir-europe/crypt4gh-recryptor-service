@@ -27,9 +27,8 @@ def as_environment(settings: Mapping[str, str]) -> dict[str, str]:
 
 def environment_without_settings() -> dict[str, str]:
     return {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith(SETTINGS_ENV_PREFIX)
+        name: value for name,
+        value in os.environ.items() if not name.startswith(SETTINGS_ENV_PREFIX)
     }
 
 

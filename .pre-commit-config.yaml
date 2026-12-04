@@ -17,18 +17,18 @@ repos:
         language: system
         pass_filenames: false
   - repo: https://github.com/google/yapf
-    rev: v0.33.0
+    rev: v0.40.2
     hooks:
       - id: yapf
         name: "yapf"
         additional_dependencies: [toml]
-        args: [ '--style', 'pyproject.toml', '--parallel', '--in-place' ]
+        args: [ '--style', 'pyproject.toml', '--in-place' ]
         stages: [ commit ]
         types: [ python ]
       - id: yapf
         name: "yapf (check)"
         additional_dependencies: [toml]
-        args: [ '--style', 'pyproject.toml', '--parallel', '--diff' ]
+        args: [ '--style', 'pyproject.toml', '--diff' ]
         stages: [ manual ]
         types: [ python ]
   - repo: https://github.com/pycqa/isort
@@ -44,7 +44,8 @@ repos:
         stages: [ manual ]
         types: [ python ]
   - repo: https://github.com/pycqa/flake8
-    rev: 6.0.0
+    rev: 7.1.1
     hooks:
       - id: flake8
         additional_dependencies: [flake8-quotes==3.3.2]
+        args: [ '--jobs', '1' ]

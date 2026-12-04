@@ -31,7 +31,7 @@ def _observe_exec(
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', observe)
     monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', MARKER)
     monkeypatch.setenv(f'TEST_{MARKER}', 'present')
-    monkeypatch.setenv('PATH', f'{Path(sys.executable).parent}{os.pathsep}{os.environ["PATH"]}')
+    monkeypatch.setenv('PATH', f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
     return observed
 
 
@@ -104,15 +104,18 @@ def test_recryption_does_not_allocate_an_unreserved_output_path(
     recipient_path = tmp_path / 'recipient.pub'
     recipient_path.write_text(public_key_pem(recipient))
     session_key = os.urandom(32)
-    input_header = HeaderFile(tmp_path, header_for(crypt4gh.keys.get_public_key(public_path),
-                                                  session_key), write_to_storage=True)
+    input_header = HeaderFile(
+        tmp_path,
+        header_for(crypt4gh.keys.get_public_key(public_path), session_key),
+        write_to_storage=True)
 
     def reject_unreserved_path(*args: object, **kwargs: object) -> str:
         raise AssertionError('unreserved temporary output path')
 
     monkeypatch.setattr(tempfile, 'mktemp', reject_unreserved_path)
-    output = asyncio.run(crypt4gh_recrypt_header(input_header, private_path, recipient_path,
-                                                  decryption_passphrase=MARKER))
+    output = asyncio.run(
+        crypt4gh_recrypt_header(
+            input_header, private_path, recipient_path, decryption_passphrase=MARKER))
     assert session_keys(output.content, recipient) == [session_key]
 
 

@@ -2,7 +2,9 @@ import asyncio
 from typing import Annotated
 
 from crypt4gh_recryptor_service.app import common_info
-from crypt4gh_recryptor_service.claim_registry import (canonical_public_key, claim, ClaimConflict,
+from crypt4gh_recryptor_service.claim_registry import (canonical_public_key,
+                                                       claim,
+                                                       ClaimConflict,
                                                        RegistryUnavailable)
 from crypt4gh_recryptor_service.compute_auth import IntrospectionClaims, require_compute_token
 from crypt4gh_recryptor_service.config import ComputeSettings, get_compute_settings
@@ -42,7 +44,10 @@ async def get_compute_key_info(
     except ValueError:
         raise HTTPException(status_code=400, detail='Invalid Crypt4GH public key') from None
     try:
-        await asyncio.to_thread(claim, settings.compute_keys_dir, public_key, identity.iss,
+        await asyncio.to_thread(claim,
+                                settings.compute_keys_dir,
+                                public_key,
+                                identity.iss,
                                 identity.sub)
     except ClaimConflict:
         raise HTTPException(status_code=409, detail={'code': 'key_claim_conflict'}) from None
@@ -71,8 +76,7 @@ async def get_compute_key_info(
         elif existing_key_files == 1:
             # TODO: Fix special case when key expires in between the checks of the public and
             #       private keys. Suggestion: allow a couple of retries.
-            raise Exception('Only one of the compute node public/private keypair files exists!'
-                            f' Key id: {compute_keypair.key_id}')
+            raise HTTPException(status_code=500, detail='Compute keypair is incomplete')
         else:
             assert existing_key_files == 2
 
@@ -107,8 +111,7 @@ async def recrypt_header_to_job_key(
     compute_keypair = _lookup_compute_keypair_by_id_or_raise(settings, params.compute_keypair_id)
     with request_staging_dir(settings.headers_dir) as directory:
         in_header_file = header_file_from_payload(directory, params.header)
-        job_public_key_file = HashedStrFile(
-            directory, params.job_public_key, write_to_storage=True)
+        job_public_key_file = HashedStrFile(directory, params.job_public_key, write_to_storage=True)
 
         out_header_file = await crypt4gh_recrypt_header(
             in_header_file,

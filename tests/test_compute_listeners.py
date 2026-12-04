@@ -355,8 +355,9 @@ def _provision_claim_registry(state: Path) -> tuple[Path, Path]:
 
 
 def _state_files(state: Path) -> dict[Path, bytes]:
-    return {path.relative_to(state): path.read_bytes() for path in state.rglob('*')
-            if path.is_file()}
+    return {
+        path.relative_to(state): path.read_bytes() for path in state.rglob('*') if path.is_file()
+    }
 
 
 def test_first_claim_same_identity_reuse_and_different_identity_conflict(
@@ -369,8 +370,8 @@ def test_first_claim_same_identity_reuse_and_different_identity_conflict(
     repeat = compute_listeners.request_compute_key(
         user_key, headers={'Authorization': 'Bearer fresh-token-a'})
     assert first.status_code == repeat.status_code == 200
-    assert (first.json()['crypt4gh_compute_keypair_id'] ==
-            repeat.json()['crypt4gh_compute_keypair_id'])
+    assert (
+        first.json()['crypt4gh_compute_keypair_id'] == repeat.json()['crypt4gh_compute_keypair_id'])
     before, binding = _state_files(compute_listeners.state), registry.read_bytes()
     denied = compute_listeners.request_compute_key(
         user_key, headers={'Authorization': 'Bearer token-b'})
@@ -391,42 +392,61 @@ def test_equivalent_public_key_encodings_reuse_the_same_claim_and_key(
     key = public_key_pem(PrivateKey.generate())
     alternate = key.replace('\n', '\r\n')
     with compute_listeners.public_client() as client:
-        first = client.post(f'{compute_listeners.public_url}/get_compute_key_info',
-                            headers=AUTHORIZATION, json={'crypt4gh_user_public_key': key})
-        second = client.post(f'{compute_listeners.public_url}/get_compute_key_info',
-                             headers=AUTHORIZATION, json={'crypt4gh_user_public_key': alternate})
+        first = client.post(
+            f'{compute_listeners.public_url}/get_compute_key_info',
+            headers=AUTHORIZATION,
+            json={'crypt4gh_user_public_key': key})
+        second = client.post(
+            f'{compute_listeners.public_url}/get_compute_key_info',
+            headers=AUTHORIZATION,
+            json={'crypt4gh_user_public_key': alternate})
     assert first.status_code == second.status_code == 200
-    assert (first.json()['crypt4gh_compute_keypair_id'] ==
-            second.json()['crypt4gh_compute_keypair_id'])
+    assert (
+        first.json()['crypt4gh_compute_keypair_id'] == second.json()['crypt4gh_compute_keypair_id'])
 
 
-@pytest.mark.parametrize('invalid_key', ['', 'not a Crypt4GH key',
-                                         '-----BEGIN CRYPT4GH PUBLIC KEY-----\nAAAA\n'
-                                         '-----END CRYPT4GH PUBLIC KEY-----',
-                                         *[
-                                             '-----BEGIN CRYPT4GH PUBLIC KEY-----\n'
-                                             + base64.b64encode(material).decode('ascii')
-                                             + '\n-----END CRYPT4GH PUBLIC KEY-----\n'
-                                             for material in (bytes(32), b'\x01' + bytes(31))
-                                         ]])
+@pytest.mark.parametrize(
+    'invalid_key',
+    [
+        '',
+        'not a Crypt4GH key',
+        '-----BEGIN CRYPT4GH PUBLIC KEY-----\nAAAA\n'
+        '-----END CRYPT4GH PUBLIC KEY-----',
+        *[
+            '-----BEGIN CRYPT4GH PUBLIC KEY-----\n' + base64.b64encode(material).decode('ascii')
+            + '\n-----END CRYPT4GH PUBLIC KEY-----\n'
+            for material in (bytes(32), b'\x01' + bytes(31))
+        ]
+    ])
 def test_invalid_public_key_does_not_claim_or_create_key(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture], invalid_key: str) -> None:
     _provision_claim_registry(compute_listeners.state)
     before = _state_files(compute_listeners.state)
     with compute_listeners.public_client() as client:
-        response = client.post(f'{compute_listeners.public_url}/get_compute_key_info',
-                               headers=AUTHORIZATION,
-                               json={'crypt4gh_user_public_key': invalid_key})
+        response = client.post(
+            f'{compute_listeners.public_url}/get_compute_key_info',
+            headers=AUTHORIZATION,
+            json={'crypt4gh_user_public_key': invalid_key})
     assert 400 <= response.status_code < 500
     assert 'crypt4gh_compute_public_key' not in response.text
     assert _state_files(compute_listeners.state) == before
 
 
-@pytest.mark.parametrize('claim', [{'sub': None}, {'sub': ''}, {'sub': '  '}, {'sub': 42},
-                                   {'iss': 'https://other-realm.test'}])
+@pytest.mark.parametrize('claim',
+                         [{
+                             'sub': None
+                         }, {
+                             'sub': ''
+                         }, {
+                             'sub': '  '
+                         }, {
+                             'sub': 42
+                         }, {
+                             'iss': 'https://other-realm.test'
+                         }])
 def test_invalid_identity_does_not_claim_or_create_key(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture],
-        claim: dict[str, object]) -> None:
+        claim: dict[str, object]) -> None:  # noqa: E126
     _provision_claim_registry(compute_listeners.state)
     compute_listeners.keycloak.claim_overrides = claim
     before = _state_files(compute_listeners.state)
@@ -437,9 +457,9 @@ def test_invalid_identity_does_not_claim_or_create_key(
 
 
 @pytest.mark.parametrize('registry_state', ['empty', 'malformed'])
-def test_unavailable_registry_fails_closed(
-        compute_listeners: Annotated[ComputeListeners, pytest.fixture],
-        registry_state: str) -> None:
+def test_unavailable_registry_fails_closed(compute_listeners: Annotated[ComputeListeners,
+                                                                        pytest.fixture],
+                                           registry_state: str) -> None:
     registry, lock = _provision_claim_registry(compute_listeners.state)
     if registry_state == 'malformed':
         registry.write_text('{invalid')
@@ -478,8 +498,7 @@ def test_failed_compute_generation_does_not_release_a_confirmed_claim(
     failed = compute_listeners.request_compute_key(key)
     assert failed.status_code >= 500
     monkeypatch.setattr(compute, 'crypt4gh_generate_keypair', generate)
-    denied = compute_listeners.request_compute_key(
-        key, headers={'Authorization': 'Bearer token-b'})
+    denied = compute_listeners.request_compute_key(key, headers={'Authorization': 'Bearer token-b'})
     assert denied.status_code == 409
     assert 'crypt4gh_compute_public_key' not in denied.text
     assert compute_listeners.request_compute_key(key).status_code == 200
@@ -496,10 +515,9 @@ def test_claim_survives_compute_key_renewal(
     monkeypatch.setattr(storage, 'timestamp_is_expired_or_near_expiry', lambda *args: True)
     renewed = compute_listeners.request_compute_key(key)
     assert renewed.status_code == 200
-    assert (first.json()['crypt4gh_compute_keypair_id'] !=
-            renewed.json()['crypt4gh_compute_keypair_id'])
-    denied = compute_listeners.request_compute_key(
-        key, headers={'Authorization': 'Bearer token-b'})
+    assert (first.json()['crypt4gh_compute_keypair_id']
+            != renewed.json()['crypt4gh_compute_keypair_id'])
+    denied = compute_listeners.request_compute_key(key, headers={'Authorization': 'Bearer token-b'})
     assert denied.status_code == 409
     assert 'crypt4gh_compute_public_key' not in denied.text
 
@@ -541,8 +559,7 @@ def test_uncertain_directory_sync_fails_closed_without_replacing_visible_claim(
     assert first.status_code >= 500 and retry.status_code >= 500
     assert 'crypt4gh_compute_public_key' not in first.text + retry.text
     monkeypatch.setattr(os, 'fsync', sync)
-    denied = compute_listeners.request_compute_key(
-        key, headers={'Authorization': 'Bearer token-b'})
+    denied = compute_listeners.request_compute_key(key, headers={'Authorization': 'Bearer token-b'})
     assert denied.status_code == 409
     assert compute_listeners.request_compute_key(key).status_code == 200
 
@@ -598,8 +615,10 @@ def test_same_subject_from_another_issuer_cannot_claim_after_restart(
 
     def request() -> httpx.Response:
         with tls_client(tls) as client:
-            return client.post(f'https://127.0.0.1:{ports.public}/get_compute_key_info',
-                               headers=AUTHORIZATION, json={'crypt4gh_user_public_key': key})
+            return client.post(
+                f'https://127.0.0.1:{ports.public}/get_compute_key_info',
+                headers=AUTHORIZATION,
+                json={'crypt4gh_user_public_key': key})
 
     try:
         process = _start_compute_command(tmp_path, settings_env, subprocess.DEVNULL)
@@ -633,9 +652,10 @@ def test_lost_registry_allows_a_new_first_claim_after_restart(
 
     def request(token: str) -> httpx.Response:
         with tls_client(tls) as client:
-            return client.post(f'https://127.0.0.1:{ports.public}/get_compute_key_info',
-                               headers={'Authorization': f'Bearer {token}'},
-                               json={'crypt4gh_user_public_key': key})
+            return client.post(
+                f'https://127.0.0.1:{ports.public}/get_compute_key_info',
+                headers={'Authorization': f'Bearer {token}'},
+                json={'crypt4gh_user_public_key': key})
 
     try:
         process = _start_compute_command(tmp_path, settings_env, subprocess.DEVNULL)
@@ -659,7 +679,8 @@ def test_two_processes_preserve_concurrent_claims_across_restart(
         settings_env: Annotated[dict[str, str], pytest.fixture],
         mock_keycloak_token_introspection: Annotated[MockKeycloakTokenIntrospection,
                                                      pytest.fixture],
-        tls: Annotated[TlsMaterial, pytest.fixture], same_key: bool) -> None:
+        tls: Annotated[TlsMaterial, pytest.fixture],
+        same_key: bool) -> None:
     registry, lock = _provision_claim_registry(compute_state)
     registry.unlink()
     lock.unlink()
@@ -670,8 +691,10 @@ def test_two_processes_preserve_concurrent_claims_across_restart(
     processes: list[subprocess.Popen[bytes]] = []
 
     def start(index: int) -> subprocess.Popen[bytes]:
-        env = settings_env | {'C4GH_RECRYPTOR_PORT': str(ports[index]),
-                              'C4GH_RECRYPTOR_PULSAR_PORT': str(ports[index + 2])}
+        env = settings_env | {
+            'C4GH_RECRYPTOR_PORT': str(ports[index]),
+            'C4GH_RECRYPTOR_PULSAR_PORT': str(ports[index + 2])
+        }
         process = _start_compute_command(tmp_path, env, subprocess.DEVNULL)
         processes.append(process)
         _wait_for_public_listener(process, ports[index], tls)
@@ -681,9 +704,10 @@ def test_two_processes_preserve_concurrent_claims_across_restart(
         with tls_client(tls) as client:
             if barrier is not None:
                 barrier.wait(timeout=10)
-            return client.post(f'https://127.0.0.1:{ports[index]}/get_compute_key_info',
-                               headers={'Authorization': f'Bearer {token}'},
-                               json={'crypt4gh_user_public_key': keys[index]})
+            return client.post(
+                f'https://127.0.0.1:{ports[index]}/get_compute_key_info',
+                headers={'Authorization': f'Bearer {token}'},
+                json={'crypt4gh_user_public_key': keys[index]})
 
     key = public_key_pem(PrivateKey.generate())
     keys = [key, key if same_key else public_key_pem(PrivateKey.generate())]
@@ -692,8 +716,10 @@ def test_two_processes_preserve_concurrent_claims_across_restart(
         start(1)
         barrier = threading.Barrier(2)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(request, 0, 'token-a', barrier),
-                       pool.submit(request, 1, 'token-b', barrier)]
+            futures = [
+                pool.submit(request, 0, 'token-a', barrier),
+                pool.submit(request, 1, 'token-b', barrier)
+            ]
             responses = [future.result(timeout=30) for future in futures]
         if not same_key:
             assert [response.status_code for response in responses] == [200, 200]
@@ -731,7 +757,8 @@ def test_interrupted_registry_writer_preserves_committed_bindings(
         mock_keycloak_token_introspection: Annotated[MockKeycloakTokenIntrospection,
                                                      pytest.fixture],
         ports: Annotated[Ports, pytest.fixture],
-        tls: Annotated[TlsMaterial, pytest.fixture], stop_at: str) -> None:
+        tls: Annotated[TlsMaterial, pytest.fixture],
+        stop_at: str) -> None:
     registry, _ = _provision_claim_registry(compute_state)
     mock_keycloak_token_introspection.subjects.update({'token-a': 'user-a', 'token-b': 'user-b'})
     marker = tmp_path / 'writer-stopped'
@@ -769,18 +796,22 @@ def sync_at_boundary(fd):
     return result
 os.replace, os.fsync = replace_at_boundary, sync_at_boundary
 """
-            process = subprocess.Popen([sys.executable, '-c', instrument + SERVICE_LAUNCHER,
-                                        'compute'], cwd=tmp_path, env=env,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       start_new_session=True)
+            process = subprocess.Popen(
+                [sys.executable, '-c', instrument + SERVICE_LAUNCHER, 'compute'],
+                cwd=tmp_path,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True)
         _wait_for_public_listener(process, ports.public, tls)
         return process
 
     def request(key: str, token: str) -> httpx.Response:
         with tls_client(tls, timeout=15) as client:
-            return client.post(f'https://127.0.0.1:{ports.public}/get_compute_key_info',
-                               headers={'Authorization': f'Bearer {token}'},
-                               json={'crypt4gh_user_public_key': key})
+            return client.post(
+                f'https://127.0.0.1:{ports.public}/get_compute_key_info',
+                headers={'Authorization': f'Bearer {token}'},
+                json={'crypt4gh_user_public_key': key})
 
     try:
         running = start()

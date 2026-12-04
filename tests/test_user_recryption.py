@@ -68,8 +68,10 @@ def test_user_recryption_cleans_request_files(
     staged: list[Path] = []
 
     async def key_info(*args: object) -> SimpleNamespace:
-        return SimpleNamespace(compute_public_key='test-public-key', compute_keypair_id='cnk:test',
-                               compute_keypair_expiration_date='2099-01-01T00:00:00+00:00')
+        return SimpleNamespace(
+            compute_public_key='test-public-key',
+            compute_keypair_id='cnk:test',
+            compute_keypair_expiration_date='2099-01-01T00:00:00+00:00')
 
     async def recrypt(header: HeaderFile, private_key: Path, public_key: Path,
                       **kwargs: object) -> SimpleNamespace:
@@ -81,9 +83,10 @@ def test_user_recryption_cleans_request_files(
     monkeypatch.setattr(user, 'fetch_compute_key_info', key_info)
     monkeypatch.setattr(user, 'crypt4gh_recrypt_header', recrypt)
     try:
-        response = client.post('/recrypt_header', json={
-            'crypt4gh_header': base64.b64encode(b'header').decode(),
-        })
+        response = client.post(
+            '/recrypt_header', json={
+                'crypt4gh_header': base64.b64encode(b'header').decode(),
+            })
         assert response.status_code == 200
         assert response.json()['crypt4gh_header'] == base64.b64encode(b'result').decode()
         assert len(staged) == 2 and all(not path.exists() for path in staged)
