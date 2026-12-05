@@ -1,0 +1,510 @@
+"""Claim, rotation and failure invariants of the authoritative compute-key records.
+
+InMemoryKv stands in for OpenBao so that conflicts, lost requests and lost responses happen
+at chosen moments. It does not establish OpenBao semantics; the opt-in integration suite
+tests those against a real server. Key material is real Crypt4GH material.
+"""
+
+import base64
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Any
+
+from crypt4gh_recryptor_service.compute_store import (canonical_public_key,
+                                                      Claimant,
+                                                      ClaimConflict,
+                                                      ComputeStore,
+                                                      ComputeStoreUnavailable,
+                                                      ExpiredComputeKey,
+                                                      KeypairMaterial,
+                                                      KeyPolicy,
+                                                      MAX_ATTEMPTS,
+                                                      record_locator,
+                                                      UnknownComputeKey)
+from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
+from crypt4gh_recryptor_service.openbao import OpenBaoUnavailable
+from nacl.public import PrivateKey
+import pytest
+
+from crypt4gh_test_data import public_key_pem
+from openbao_double import InMemoryKv
+
+OWNER = Claimant('https://realm.test', 'user-a')
+POLICY = KeyPolicy('cnk:', lifetime=timedelta(hours=2), minimum_remaining=timedelta(seconds=60))
+START = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return 'asyncio'
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = START
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class Generator:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.failure: Exception | None = None
+
+    async def __call__(self) -> KeypairMaterial:
+        self.calls += 1
+        if self.failure is not None:
+            raise self.failure
+        return KeypairMaterial(**generate_keypair_material('test-passphrase', 'test'))
+
+
+@pytest.fixture
+def kv() -> InMemoryKv:
+    return InMemoryKv()
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def generator() -> Generator:
+    return Generator()
+
+
+@pytest.fixture
+def store(kv: Annotated[InMemoryKv, pytest.fixture],
+          clock: Annotated[Clock, pytest.fixture],
+          generator: Annotated[Generator, pytest.fixture]) -> ComputeStore:
+    return ComputeStore(kv, POLICY, generator, clock)
+
+
+@pytest.fixture
+def user_key() -> str:
+    return public_key_pem(PrivateKey.generate())
+
+
+def _path(user_key: str) -> str:
+    return f'claims/{record_locator(user_key)}'
+
+
+@pytest.mark.parametrize('variant',
+                         [
+                             lambda key: key.replace('\n', '\r\n'),
+                             lambda key: '\n  ' + key.replace('\n', ' \n\n') + '  ',
+                             lambda key: key.rstrip('\n'),
+                         ])
+def test_equivalent_encodings_have_one_canonical_form(user_key: Annotated[str, pytest.fixture],
+                                                      variant: Any) -> None:
+    assert canonical_public_key(variant(user_key)) == user_key
+
+
+@pytest.mark.parametrize(
+    'invalid_key',
+    [
+        '',
+        'not a Crypt4GH key',
+        '-----BEGIN CRYPT4GH PUBLIC KEY-----\nAAAA\n-----END CRYPT4GH PUBLIC KEY-----',
+        '-----BEGIN CRYPT4GH PUBLIC KEY-----\n!!!!\n-----END CRYPT4GH PUBLIC KEY-----',
+        *[
+            '-----BEGIN CRYPT4GH PUBLIC KEY-----\n' + base64.b64encode(material).decode('ascii')
+            + '\n-----END CRYPT4GH PUBLIC KEY-----\n'
+            for material in (bytes(32), b'\x01' + bytes(31))
+        ],
+    ])
+def test_invalid_public_key_has_no_canonical_form(invalid_key: str) -> None:
+    with pytest.raises(ValueError):
+        canonical_public_key(invalid_key)
+
+
+@pytest.mark.anyio
+async def test_first_claim_records_owner_and_one_committed_pair_that_is_reused(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    first = await store.issue(user_key, OWNER)
+    repeat = await store.issue(user_key, OWNER)
+
+    assert repeat == first
+    record = kv.latest(_path(user_key))
+    assert record['claimant'] == {'issuer': OWNER.issuer, 'subject': OWNER.subject}
+    assert record['current_pair_id'] == first.keypair.pair_id
+    assert first.key_id == f'cnk:{record_locator(user_key)}.{first.keypair.pair_id}'
+    assert first.keypair.expiration == START + POLICY.lifetime
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('other',
+                         [
+                             Claimant('https://other-realm.test', OWNER.subject),
+                             Claimant(OWNER.issuer, 'user-b'),
+                         ])
+async def test_other_identity_gets_conflict_and_changes_nothing(store: Annotated[ComputeStore,
+                                                                                 pytest.fixture],
+                                                                kv: Annotated[InMemoryKv,
+                                                                              pytest.fixture],
+                                                                user_key: Annotated[str,
+                                                                                    pytest.fixture],
+                                                                other: Claimant) -> None:
+    await store.issue(user_key, OWNER)
+    writes = kv.writes
+
+    with pytest.raises(ClaimConflict):
+        await store.issue(user_key, other)
+
+    assert kv.writes == writes
+
+
+@pytest.mark.anyio
+async def test_failed_generation_keeps_the_confirmed_claim_without_issuing_a_pair(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        generator: Annotated[Generator, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    generator.failure = RuntimeError('synthetic generation failure')
+    with pytest.raises(RuntimeError):
+        await store.issue(user_key, OWNER)
+    assert kv.latest(_path(user_key))['pairs'] == {}
+    assert kv.latest(_path(user_key))['current_pair_id'] is None
+
+    generator.failure = None
+    with pytest.raises(ClaimConflict):
+        await store.issue(user_key, Claimant(OWNER.issuer, 'user-b'))
+    issued = await store.issue(user_key, OWNER)
+    assert kv.latest(_path(user_key))['current_pair_id'] == issued.keypair.pair_id
+
+
+CORRUPTIONS = ('unsupported schema',
+               'unknown field',
+               'different user key',
+               'non-canonical user key',
+               'dangling current pair',
+               'pairs without current pair',
+               'incomplete pair',
+               'missing private key',
+               'invalid pair public key',
+               'naive expiration',
+               'blank claimant',
+               'invalid pair id')
+
+
+def _corruptions(user_key: str, record: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    pair_id = record['current_pair_id']
+    pair = record['pairs'][pair_id]
+    other_key = public_key_pem(PrivateKey.generate())
+    return {
+        'unsupported schema':
+            record | {
+                'schema_version': 2
+            },
+        'unknown field':
+            record | {
+                'extra': True
+            },
+        'different user key':
+            record | {
+                'user_public_key': other_key
+            },
+        'non-canonical user key':
+            record | {
+                'user_public_key': user_key.rstrip('\n')
+            },
+        'dangling current pair':
+            record | {
+                'current_pair_id': 'f' * 32
+            },
+        'pairs without current pair':
+            record | {
+                'current_pair_id': None
+            },
+        'incomplete pair':
+            record | {
+                'pairs': {
+                    pair_id: {
+                        'public_key': pair['public_key']
+                    }
+                }
+            },
+        'missing private key':
+            record | {
+                'pairs': {
+                    pair_id: pair | {
+                        'private_key': ''
+                    }
+                }
+            },
+        'invalid pair public key':
+            record | {
+                'pairs': {
+                    pair_id: pair | {
+                        'public_key': 'x'
+                    }
+                }
+            },
+        'naive expiration':
+            record | {
+                'pairs': {
+                    pair_id: pair | {
+                        'expiration': '2026-12-04T14:00:00'
+                    }
+                }
+            },
+        'blank claimant':
+            record | {
+                'claimant': {
+                    'issuer': ' ', 'subject': 'user-a'
+                }
+            },
+        'invalid pair id':
+            record | {
+                'pairs': {
+                    '../x': pair
+                }, 'current_pair_id': '../x'
+            },
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('corruption', CORRUPTIONS)
+async def test_invalid_record_fails_closed_and_is_not_overwritten(store: Annotated[ComputeStore,
+                                                                                   pytest.fixture],
+                                                                  kv: Annotated[InMemoryKv,
+                                                                                pytest.fixture],
+                                                                  user_key: Annotated[
+                                                                      str, pytest.fixture],
+                                                                  corruption: str) -> None:
+    issued = await store.issue(user_key, OWNER)
+    path = _path(user_key)
+    kv.replace_latest(path, _corruptions(user_key, kv.latest(path))[corruption])
+    writes = kv.writes
+
+    with pytest.raises(ComputeStoreUnavailable):
+        await store.issue(user_key, OWNER)
+    with pytest.raises(ComputeStoreUnavailable):
+        await store.resolve(issued.key_id)
+    assert kv.writes == writes
+
+
+@pytest.mark.anyio
+async def test_record_stored_under_another_locator_is_rejected(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    other_key = public_key_pem(PrivateKey.generate())
+    await store.issue(other_key, OWNER)
+    kv.records[_path(user_key)] = kv.records[_path(other_key)]
+
+    with pytest.raises(ComputeStoreUnavailable):
+        await store.issue(user_key, OWNER)
+
+
+@pytest.mark.anyio
+async def test_deleted_record_or_unavailable_store_fails_closed_without_a_new_claim(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    issued = await store.issue(user_key, OWNER)
+    kv.delete_latest(_path(user_key))
+    writes = kv.writes
+
+    for claimant in (OWNER, Claimant(OWNER.issuer, 'user-b')):
+        with pytest.raises(ComputeStoreUnavailable):
+            await store.issue(user_key, claimant)
+    with pytest.raises(ComputeStoreUnavailable):
+        await store.resolve(issued.key_id)
+    kv.unavailable = True
+    with pytest.raises(ComputeStoreUnavailable):
+        await store.issue(public_key_pem(PrivateKey.generate()), OWNER)
+    assert kv.writes == writes
+
+
+def _commit_before_next_write(kv: InMemoryKv, change: Any) -> None:
+    """Let a competing writer commit change(latest record or None) just before the next write."""
+    def commit(path: str) -> None:
+        kv.before_write = lambda path: None
+        stored = kv.records.get(path)
+        kv.commit(path,
+                  change(kv.latest(path) if stored else None),
+                  len(stored.versions) if stored else 0)
+
+    kv.before_write = commit
+
+
+@pytest.mark.anyio
+async def test_conflicting_first_claim_by_other_identity_is_reread_and_refused(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    _commit_before_next_write(
+        kv, lambda _: {
+            'schema_version': 1, 'user_public_key': user_key, 'claimant': {
+                'issuer': OWNER.issuer, 'subject': 'user-b'
+            }, 'pairs': {}, 'current_pair_id': None
+        })
+
+    with pytest.raises(ClaimConflict):
+        await store.issue(user_key, OWNER)
+    assert kv.latest(_path(user_key))['claimant']['subject'] == 'user-b'
+
+
+@pytest.mark.anyio
+async def test_conflicting_rotation_returns_the_committed_pair_not_the_discarded_candidate(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        clock: Annotated[Clock, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    first = await store.issue(user_key, OWNER)
+    clock.now = first.keypair.expiration
+    winner_id = 'c' * 32
+
+    def competing_rotation(record: dict[str, Any]) -> dict[str, Any]:
+        pair = record['pairs'][first.keypair.pair_id] | {'expiration': '2026-12-04T16:00:00+00:00'}
+        return record | {'pairs': record['pairs'] | {winner_id: pair}, 'current_pair_id': winner_id}
+
+    _commit_before_next_write(kv, competing_rotation)
+
+    issued = await store.issue(user_key, OWNER)
+
+    assert issued.keypair.pair_id == winner_id
+    assert set(kv.latest(_path(user_key))['pairs']) == {first.keypair.pair_id, winner_id}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('moment', ['before_commit', 'after_commit'])
+@pytest.mark.parametrize('write', ['first claim', 'pair'])
+async def test_uncertain_write_is_resolved_by_reading_before_any_retry(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture],
+        moment: str,
+        write: str) -> None:
+    if write == 'pair':
+        kv.fail_next_write('')
+    kv.fail_next_write(moment)
+
+    issued = await store.issue(user_key, OWNER)
+
+    record = kv.latest(_path(user_key))
+    assert record['current_pair_id'] == issued.keypair.pair_id
+    assert record['pairs'][issued.keypair.pair_id]['public_key'] == issued.keypair.public_key
+    assert len(record['pairs']) == 1
+    assert await store.resolve(issued.key_id) == issued
+
+
+@pytest.mark.anyio
+async def test_unresolved_uncertainty_is_bounded_and_unavailable(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    for _ in range(MAX_ATTEMPTS + 1):
+        kv.fail_next_write('before_commit')
+
+    with pytest.raises(ComputeStoreUnavailable):
+        await store.issue(user_key, OWNER)
+    assert len(kv.write_faults) == 1
+
+
+@pytest.mark.anyio
+async def test_refused_write_is_unavailable_without_retry(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    kv.fail_next_write('before_commit', OpenBaoUnavailable)
+    kv.fail_next_write('before_commit', OpenBaoUnavailable)
+
+    with pytest.raises(ComputeStoreUnavailable):
+        await store.issue(user_key, OWNER)
+    assert len(kv.write_faults) == 1
+
+
+@pytest.mark.anyio
+async def test_rotation_publishes_new_current_pair_and_keeps_earlier_pairs(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        clock: Annotated[Clock, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    first = await store.issue(user_key, OWNER)
+    clock.now = first.keypair.expiration - timedelta(seconds=59)
+
+    second = await store.issue(user_key, OWNER)
+
+    assert second.keypair.pair_id != first.keypair.pair_id
+    assert second.keypair.expiration == clock.now + POLICY.lifetime
+    record = kv.latest(_path(user_key))
+    assert record['current_pair_id'] == second.keypair.pair_id
+    assert record['pairs'][first.keypair.pair_id]['expiration'] == '2026-12-04T14:00:00+00:00'
+    clock.now = first.keypair.expiration + timedelta(days=30)
+    third = await store.issue(user_key, OWNER)
+    assert set(kv.latest(_path(user_key))['pairs']) == {
+        first.keypair.pair_id, second.keypair.pair_id, third.keypair.pair_id
+    }
+
+
+@pytest.mark.anyio
+async def test_resolution_accepts_the_minimum_remaining_lifetime_and_rejects_less(
+        store: Annotated[ComputeStore, pytest.fixture],
+        clock: Annotated[Clock, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    issued = await store.issue(user_key, OWNER)
+
+    clock.now = issued.keypair.expiration - timedelta(seconds=60)
+    assert await store.resolve(issued.key_id) == issued
+    clock.now += timedelta(seconds=1)
+    with pytest.raises(ExpiredComputeKey):
+        await store.resolve(issued.key_id)
+
+
+@pytest.mark.anyio
+async def test_retained_non_current_pair_resolves_while_it_meets_the_minimum(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        clock: Annotated[Clock, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    first = await store.issue(user_key, OWNER)
+    path = _path(user_key)
+    record = kv.latest(path)
+    newer_id = 'b' * 32
+    newer = record['pairs'][first.keypair.pair_id] | {'expiration': '2026-12-04T15:00:00+00:00'}
+    kv.replace_latest(
+        path, record | {
+            'pairs': record['pairs'] | {
+                newer_id: newer
+            }, 'current_pair_id': newer_id
+        })
+
+    assert await store.resolve(first.key_id) == first
+    assert (await store.issue(user_key, OWNER)).keypair.pair_id == newer_id
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('key_id',
+                         [
+                             'cnk:legacy_ab12cd34',
+                             'cnk:' + 'a' * 64,
+                             'cnk:' + 'a' * 64 + '.' + 'b' * 31,
+                             'cnk:' + 'A' * 64 + '.' + 'b' * 32,
+                             'cnk:../../' + 'a' * 58 + '.' + 'b' * 32,
+                             'other:' + 'a' * 64 + '.' + 'b' * 32,
+                             'cnk:' + 'a' * 64 + '.' + 'b' * 32 + '\n',
+                             'cnk:' + 'a' * 10_000,
+                         ])
+async def test_malformed_or_legacy_id_is_unknown_without_reading_the_store(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        key_id: str) -> None:
+    kv.unavailable = True
+
+    with pytest.raises(UnknownComputeKey):
+        await store.resolve(key_id)
+
+
+@pytest.mark.anyio
+async def test_unknown_record_or_pair_is_unknown(store: Annotated[ComputeStore, pytest.fixture],
+                                                 user_key: Annotated[str, pytest.fixture]) -> None:
+    issued = await store.issue(user_key, OWNER)
+    other_record = f'cnk:{record_locator(public_key_pem(PrivateKey.generate()))}.{"b" * 32}'
+
+    for key_id in (other_record, issued.key_id[:-32] + 'b' * 32):
+        with pytest.raises(UnknownComputeKey):
+            await store.resolve(key_id)

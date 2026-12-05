@@ -232,9 +232,10 @@ def recording_logs(monkeypatch: pytest.MonkeyPatch) -> Iterator[RecordedLogs]:
 class HttpsTestServer:
     """A local HTTPS server in a background thread, with the test CA's server certificate.
 
-    Subclasses answer POST requests in handle_post with a status and a body. A non-empty
-    body is sent as JSON. Header names in handle_post are case-insensitive, as in HTTP.
-    Give identity, a (certificate, key) pair, to present another server certificate.
+    Subclasses answer POST requests in handle_post and GET requests in handle_get with a
+    status and a body. A non-empty body is sent as JSON. None closes the connection without a
+    response. Header names are case-insensitive, as in HTTP. Give identity, a (certificate,
+    key) pair, to present another server certificate.
     """
     def __init__(self, tls: TlsMaterial, identity: tuple[Path, Path] | None = None) -> None:
         self.server_instance = ThreadingHTTPServer(('127.0.0.1', 0), self._handler())
@@ -257,8 +258,11 @@ class HttpsTestServer:
         self.server_instance.server_close()
         self.thread.join(timeout=5)
 
-    def handle_post(self, path: str, headers: Message, body: bytes) -> tuple[int, bytes]:
+    def handle_post(self, path: str, headers: Message, body: bytes) -> tuple[int, bytes] | None:
         raise NotImplementedError
+
+    def handle_get(self, path: str, headers: Message) -> tuple[int, bytes] | None:
+        return 405, b''
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         test_server = self
@@ -266,7 +270,16 @@ class HttpsTestServer:
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
-                status, content = test_server.handle_post(self.path, self.headers, body)
+                self._respond(test_server.handle_post(self.path, self.headers, body))
+
+            def do_GET(self) -> None:
+                self._respond(test_server.handle_get(self.path, self.headers))
+
+            def _respond(self, answer: tuple[int, bytes] | None) -> None:
+                if answer is None:
+                    self.close_connection = True
+                    return
+                status, content = answer
                 self.send_response(status)
                 if content:
                     self.send_header('Content-Type', 'application/json')

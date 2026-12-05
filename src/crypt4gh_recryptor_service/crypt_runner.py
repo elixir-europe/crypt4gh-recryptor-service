@@ -1,7 +1,8 @@
 """Run Crypt4GH operations in a short-lived process with private stdin and stdout pipes.
 
-The header and the passphrase arrive as JSON on stdin; the recrypted header leaves as raw bytes on
-stdout. Neither travels through files, arguments or the environment.
+The header, the passphrase and compute key material arrive as JSON on stdin; the recrypted
+header or a generated key pair leaves on stdout. None of them travels through files, arguments
+or the environment.
 """
 
 import argparse
@@ -15,15 +16,18 @@ from typing import Any
 
 import crypt4gh.header
 import crypt4gh.keys
+from crypt4gh.keys import c4gh, ssh
 from crypt4gh_recryptor.operations import do_generate_keypair, do_recrypt_stream
 from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
 from nacl.public import PrivateKey
 
 # The runner keeps the exit statuses of crypt4gh_recryptor.operations.do_recrypt_header, so
-# callers keep the same contract.
+# callers keep the same contract. KEYPAIR_MISMATCH is the runner's own: a stored compute
+# private key that does not belong to its stored public key.
 DECRYPTION_KEY_UNUSABLE = 1
 ENCRYPTION_KEY_UNUSABLE = 2
 HEADER_UNREADABLE = 3
+KEYPAIR_MISMATCH = 5
 
 KEY_LENGTH = 32
 
@@ -77,9 +81,26 @@ def _recrypt(args: argparse.Namespace, payload: dict[str, Any]) -> bytes:
         payload['passphrase'])
 
 
+def _generate_keypair_material(args: argparse.Namespace, payload: dict[str, Any]) -> bytes:
+    return json.dumps(generate_keypair_material(payload['passphrase'],
+                                                payload['comment'])).encode()
+
+
+def _recrypt_with_key_material(args: argparse.Namespace, payload: dict[str, Any]) -> bytes:
+    with _fails_with(HEADER_UNREADABLE):
+        header = base64.b64decode(payload['header'], validate=True)
+    return recrypt_with_key_material(header,
+                                     payload['private_key'],
+                                     payload['public_key'],
+                                     payload['encryption_key'],
+                                     payload['passphrase'])
+
+
 _OPERATIONS: dict[str, Callable[[argparse.Namespace, dict[str, Any]], bytes]] = {
     'generate-keypair': _generate_keypair,
+    'generate-keypair-material': _generate_keypair_material,
     'recrypt': _recrypt,
+    'recrypt-with-key-material': _recrypt_with_key_material,
 }
 
 
@@ -130,6 +151,8 @@ def _parse_arguments() -> argparse.Namespace:
     recrypt = commands.add_parser('recrypt')
     recrypt.add_argument('--decryption-key', required=True)
     recrypt.add_argument('--encryption-key', required=True)
+    commands.add_parser('generate-keypair-material')
+    commands.add_parser('recrypt-with-key-material')
     inspect = commands.add_parser('inspect-keypair')
     inspect.add_argument('--private-key', required=True)
     inspect.add_argument('--public-key', required=True)
@@ -152,6 +175,62 @@ def main() -> int:
             return failure.exit_status
     result_pipe.write(result)
     return 0
+
+
+def generate_keypair_material(passphrase: str, comment: str) -> dict[str, str]:
+    key = PrivateKey.generate()
+    encoded = c4gh.encode_private_key(key,
+                                      passphrase.encode() if passphrase else None,
+                                      comment.encode() if comment else None)
+    return {
+        'private_key': _pem('PRIVATE', encoded),
+        'public_key': _pem('PUBLIC', bytes(key.public_key)),
+    }
+
+
+def recrypt_with_key_material(header: bytes,
+                              private_key: str,
+                              public_key: str,
+                              encryption_key: str,
+                              passphrase: str | None) -> bytes:
+    with _fails_with(DECRYPTION_KEY_UNUSABLE):
+        decryption_key = _private_key(private_key, passphrase)
+        expected_public_key = _public_key(public_key)
+    if bytes(PrivateKey(decryption_key).public_key) != expected_public_key:
+        raise OperationFailed(KEYPAIR_MISMATCH)
+    with _fails_with(ENCRYPTION_KEY_UNUSABLE):
+        encryption_public_key = _public_key(encryption_key)
+    with _fails_with(HEADER_UNREADABLE):
+        packets = do_recrypt_stream(
+            io.BytesIO(header), [(0, decryption_key, None)],
+            [(0, decryption_key, encryption_public_key)])
+        return crypt4gh.header.serialize(packets)
+
+
+def _pem(kind: str, material: bytes) -> str:
+    encoded = base64.b64encode(material).decode('ascii')
+    return f'-----BEGIN CRYPT4GH {kind} KEY-----\n{encoded}\n-----END CRYPT4GH {kind} KEY-----\n'
+
+
+def _pem_lines(text: str) -> list[bytes]:
+    return [line.strip() for line in text.encode().splitlines() if line.strip()]
+
+
+def _private_key(text: str, passphrase: str | None) -> bytes:
+    stream = io.BytesIO(base64.b64decode(b''.join(_pem_lines(text)[1:-1]), validate=True))
+    if stream.read(len(c4gh.MAGIC_WORD)) != c4gh.MAGIC_WORD:
+        raise ValueError('Not a Crypt4GH private key')
+    return c4gh.parse_private_key(stream, lambda: passphrase)
+
+
+def _public_key(text: str) -> bytes:
+    """Read a Crypt4GH or OpenSSH ed25519 public key, as crypt4gh.keys.get_public_key does."""
+    lines = _pem_lines(text)
+    if lines and b'CRYPT4GH' in lines[0]:
+        return base64.b64decode(b''.join(lines[1:-1]))
+    if lines and lines[0][:4] == b'ssh-':
+        return ssh.get_public_key(lines[0])
+    raise ValueError('Unsupported public key format')
 
 
 if __name__ == '__main__':
