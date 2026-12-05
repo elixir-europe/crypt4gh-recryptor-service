@@ -1,6 +1,6 @@
 # User-side secret storage design
 
-**Status:** Approved by the user on 2026-12-04. Revised on 2026-12-04 and 2026-12-05 to apply the user's decisions on review findings. The proposed validation design is based on source inspection; its behavior must be verified by the acceptance tests below.
+**Status:** Approved by the user on 2026-12-04. Revised on 2026-12-04 and 2026-12-05 to apply the user's decisions on review findings. The user approved the revisions on 2026-12-05. The [implementation plan](../plans/2026-12-05-user-key-storage.md) is for user review. The proposed validation design is based on source inspection; its behavior must be verified by the acceptance tests below.
 
 ## Goal and scope
 
