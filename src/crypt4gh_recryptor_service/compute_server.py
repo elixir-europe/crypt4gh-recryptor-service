@@ -1,20 +1,36 @@
 """Serve the public and the internal (Pulsar) compute listeners from one process."""
 
 import asyncio
+from contextlib import asynccontextmanager
+from datetime import timedelta
 from functools import partial
 import ssl
-from typing import Annotated, Callable, Literal
+from typing import Annotated, AsyncIterator, Callable, Literal
 
 from crypt4gh_recryptor_service.app import create_app
 from crypt4gh_recryptor_service.cert import PinnedClientCertificate
-from crypt4gh_recryptor_service.compute import internal_router, public_router
-from crypt4gh_recryptor_service.compute_auth import keycloak_lifespan, KeycloakConfig
+from crypt4gh_recryptor_service.compute import (generate_compute_keypair,
+                                                internal_router,
+                                                public_router)
+from crypt4gh_recryptor_service.compute_auth import KeycloakConfig, KeycloakIntrospector
+from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
 from crypt4gh_recryptor_service.config import ComputeSettings
+from crypt4gh_recryptor_service.openbao import OpenBaoConfig, OpenBaoKv, OpenBaoUnavailable
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field, FilePath, model_validator, StringConstraints
+from pydantic_core import InitErrorDetails, PydanticCustomError, ValidationError
+from starlette.types import Lifespan
 import uvicorn
+
+KEYCLOAK_SECRET_PATH = 'keycloak'
+KEYCLOAK_SECRET_FIELD = 'client_secret'
+_KEYCLOAK_SETTINGS = ('keycloak_introspection_url',
+                      'keycloak_ca',
+                      'keycloak_issuer',
+                      'keycloak_audience',
+                      'keycloak_client_id')
 
 Host = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Port = Annotated[int, Field(ge=1, le=65535)]
@@ -51,25 +67,49 @@ def _trust_pinned_certificate_only(certificate: x509.Certificate,
     return context
 
 
-def _public_app(keycloak: KeycloakConfig, passphrase: str) -> FastAPI:
-    app = create_app(lifespan=keycloak_lifespan(keycloak))
+class ComputeStartupError(Exception):
+    pass
+
+
+def _public_lifespan(keycloak: KeycloakConfig, store: ComputeStore) -> Lifespan[FastAPI]:
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[dict]:
+        async with KeycloakIntrospector.connect(keycloak) as introspector:
+            yield {'keycloak_introspector': introspector, 'compute_store': store}
+
+    return lifespan
+
+
+def _internal_lifespan(store: ComputeStore) -> Lifespan[FastAPI]:
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[dict]:
+        yield {'compute_store': store}
+
+    return lifespan
+
+
+def _public_app(keycloak: KeycloakConfig, store: ComputeStore, passphrase: str) -> FastAPI:
+    app = create_app(lifespan=_public_lifespan(keycloak, store))
     app.state.private_key_passphrase = passphrase
     app.include_router(public_router)
     return app
 
 
-def _internal_app(passphrase: str) -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+def _internal_app(store: ComputeStore, passphrase: str) -> FastAPI:
+    app = FastAPI(
+        docs_url=None, redoc_url=None, openapi_url=None, lifespan=_internal_lifespan(store))
     app.state.private_key_passphrase = passphrase
     app.include_router(internal_router)
     return app
 
 
-def _public_server(config: ComputeListenersConfig, keycloak: KeycloakConfig,
+def _public_server(config: ComputeListenersConfig,
+                   keycloak: KeycloakConfig,
+                   store: ComputeStore,
                    passphrase: str) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
-            _public_app(keycloak, passphrase),
+            _public_app(keycloak, store, passphrase),
             host=config.host,
             port=config.port,
             ssl_certfile=config.certfile_path,
@@ -77,10 +117,11 @@ def _public_server(config: ComputeListenersConfig, keycloak: KeycloakConfig,
         ))
 
 
-def _internal_server(config: ComputeListenersConfig, passphrase: str) -> uvicorn.Server:
+def _internal_server(config: ComputeListenersConfig, store: ComputeStore,
+                     passphrase: str) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
-            _internal_app(passphrase),
+            _internal_app(store, passphrase),
             host=config.pulsar_host,
             port=config.pulsar_port,
             ssl_certfile=config.certfile_path,
@@ -91,11 +132,62 @@ def _internal_server(config: ComputeListenersConfig, passphrase: str) -> uvicorn
         ))
 
 
-def create_servers(settings: ComputeSettings, passphrase: str) -> list[uvicorn.Server]:
-    """Build the public and the Pulsar servers; raises ValidationError for invalid settings."""
+def _reject_local_client_secret(settings: ComputeSettings) -> None:
+    if settings.keycloak_client_secret:
+        raise ValidationError.from_exception_data(
+            'ComputeSettings',
+            [
+                InitErrorDetails(
+                    type=PydanticCustomError(
+                        'secret_in_openbao',
+                        'must be provisioned in OpenBao, not configured locally'),
+                    loc=('keycloak_client_secret',),
+                    input='')
+            ])
+
+
+def _key_policy(settings: ComputeSettings) -> KeyPolicy:
+    return KeyPolicy(
+        key_id_prefix=settings.compute_key_id_prefix,
+        lifetime=timedelta(seconds=settings.compute_key_expiration_delta_secs),
+        minimum_remaining=timedelta(seconds=settings.compute_key_min_expiration_delta_req))
+
+
+async def _keycloak_config(settings: ComputeSettings, kv: OpenBaoKv) -> KeycloakConfig:
+    try:
+        client_secret = await kv.read_secret(KEYCLOAK_SECRET_PATH, KEYCLOAK_SECRET_FIELD)
+    except OpenBaoUnavailable:
+        raise ComputeStartupError(
+            'Unable to read the Keycloak client secret from OpenBao') from None
+    values = {name: getattr(settings, name) for name in _KEYCLOAK_SETTINGS}
+    return KeycloakConfig.model_validate(values | {'keycloak_client_secret': client_secret})
+
+
+@asynccontextmanager
+async def compute_servers(settings: ComputeSettings,
+                          passphrase: str) -> AsyncIterator[list[uvicorn.Server]]:
+    """Connect to OpenBao, read the Keycloak client secret and build both servers.
+
+    Raises ValidationError for invalid settings and ComputeStartupError when OpenBao cannot
+    supply the client secret. No listener accepts requests before both checks succeed.
+    """
     config = ComputeListenersConfig.model_validate(settings)
-    keycloak = KeycloakConfig.model_validate(settings)
-    return [_public_server(config, keycloak, passphrase), _internal_server(config, passphrase)]
+    openbao = OpenBaoConfig.model_validate(settings)
+    _reject_local_client_secret(settings)
+    async with OpenBaoKv.connect(openbao) as kv:
+        keycloak = await _keycloak_config(settings, kv)
+        store = ComputeStore(kv,
+                             _key_policy(settings),
+                             partial(generate_compute_keypair, settings, passphrase))
+        yield [
+            _public_server(config, keycloak, store, passphrase),
+            _internal_server(config, store, passphrase)
+        ]
+
+
+async def serve(settings: ComputeSettings, passphrase: str) -> None:
+    async with compute_servers(settings, passphrase) as servers:
+        await serve_until_either_stops(servers)
 
 
 async def serve_until_either_stops(servers: list[uvicorn.Server]) -> None:

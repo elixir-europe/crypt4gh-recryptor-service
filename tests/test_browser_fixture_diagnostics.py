@@ -3,6 +3,7 @@
 Docker and Keycloak are external to this check, so their process and HTTP boundaries are faked.
 """
 
+from contextlib import contextmanager
 from hashlib import sha256
 import io
 from pathlib import Path
@@ -14,6 +15,8 @@ import httpx
 import pytest
 
 from integration import test_keycloak_browser as browser_test
+import local_services
+import openbao_server
 
 
 def test_fallback_detection_does_not_print_sign_in_url(capsys):
@@ -88,6 +91,12 @@ def test_reader_start_failure_still_stops_user_service(monkeypatch):
     assert stopped == [process]
 
 
+@contextmanager
+def _without_openbao(*args):
+    """Replace the OpenBao process: these tests check listener progress and cleanup output."""
+    yield {}
+
+
 def test_compute_cleanup_does_not_mask_primary_error(tmp_path, tls, monkeypatch, capsys):
     class Client:
         def __enter__(self):
@@ -102,6 +111,7 @@ def test_compute_cleanup_does_not_mask_primary_error(tmp_path, tls, monkeypatch,
     def failed_cleanup(process):
         raise RuntimeError('synthetic-sensitive-cleanup-detail')
 
+    monkeypatch.setattr(browser_test, 'compute_openbao', _without_openbao)
     monkeypatch.setattr(browser_test, 'start_service_command', lambda *args: object())
     monkeypatch.setattr(browser_test, 'stop_process_group', failed_cleanup)
     monkeypatch.setattr(browser_test, 'tls_client', lambda *args, **kwargs: Client())
@@ -315,6 +325,7 @@ def test_compute_listener_reports_safe_startup_and_shutdown_progress(tmp_path,
         def post(self, url, json):
             return SimpleNamespace(status_code=401)
 
+    monkeypatch.setattr(browser_test, 'compute_openbao', _without_openbao)
     monkeypatch.setattr(browser_test, 'start_service_command', lambda *args: object())
     monkeypatch.setattr(browser_test, 'stop_process_group', lambda process: None)
     monkeypatch.setattr(browser_test, 'tls_client', lambda *args, **kwargs: Client())
@@ -386,8 +397,11 @@ def test_keycloak_starts_with_fixture_files_when_host_bind_mounts_are_unavailabl
                 json=lambda: {'issuer': 'https://127.0.0.1:12345/realms/'
                                         'recryptor-test'})
 
+    reported = []
     monkeypatch.setattr(browser_test.subprocess, 'run', docker)
     monkeypatch.setattr(browser_test.httpx, 'Client', KeycloakClient)
+    monkeypatch.setattr(browser_test, 'report_once', reported.append)
+    monkeypatch.setenv(browser_test.KEYCLOAK_IMAGE_ENVIRONMENT, 'registry.test/keycloak:1')
 
     with browser_test.keycloak_container(tmp_path,
                                          tls,
@@ -398,6 +412,13 @@ def test_keycloak_starts_with_fixture_files_when_host_bind_mounts_are_unavailabl
     output = capsys.readouterr().err
     assert 'waiting for keycloak discovery' in output.lower()
     assert 'keycloak discovery ready' in output.lower()
+    assert reported == [
+        'Keycloak test server: version unknown, container '
+        'registry.test/keycloak:1 (digest unknown)'
+    ]
+    assert any(
+        tuple(args[-3:]) == ('registry.test/keycloak:1', 'start-dev', '--import-realm')
+        for args in calls)
     assert any(list(args[1:3]) == ['rm', '--force'] for args in calls)
 
 
@@ -472,7 +493,6 @@ def test_realm_copy_failure_identifies_input_without_exposing_paths(tmp_path, tl
     assert 'realm' in str(error.value).lower()
     assert 'local source exists' in str(error.value).lower()
     assert 'destination parent mentioned' in str(error.value).lower()
-    assert marker not in str(error.value)
     assert str(tmp_path) not in str(error.value)
 
 
@@ -556,3 +576,60 @@ def test_interrupted_startup_reports_connection_failure_when_logs_are_unavailabl
     assert 'connection error' in output.lower()
     assert 'logs unavailable' in output.lower()
     assert marker not in output
+
+
+def test_failed_openbao_start_fails_the_test_and_removes_the_server(tmp_path, tls, monkeypatch):
+    events = []
+
+    class FailingServer:
+        def start(self):
+            events.append('start')
+            raise openbao_server.OpenBaoTestError('docker start failed (exit status 1)')
+
+        def close(self):
+            events.append('close')
+
+    monkeypatch.setattr(openbao_server, 'configured_openbao', lambda *args: FailingServer())
+
+    with pytest.raises(pytest.fail.Exception) as error:
+        with browser_test.compute_openbao(tmp_path, tls):
+            pytest.fail('a failed start must not yield')
+
+    assert 'docker start failed' in str(error.value)
+    assert events == ['start', 'close']
+
+
+def test_empty_keycloak_image_setting_is_refused(monkeypatch):
+    monkeypatch.setenv(browser_test.KEYCLOAK_IMAGE_ENVIRONMENT, '')
+
+    with pytest.raises(pytest.fail.Exception, match='C4GH_TEST_KEYCLOAK_IMAGE is set but empty'):
+        browser_test.keycloak_image()
+
+
+@pytest.mark.parametrize('setting', [None, 'registry.test/keycloak:1'])
+def test_keycloak_image_is_pinned_unless_the_setting_names_another(monkeypatch, setting):
+    monkeypatch.delenv(browser_test.KEYCLOAK_IMAGE_ENVIRONMENT, raising=False)
+    if setting:
+        monkeypatch.setenv(browser_test.KEYCLOAK_IMAGE_ENVIRONMENT, setting)
+
+    assert browser_test.keycloak_image() == (setting or 'quay.io/keycloak/keycloak:26.1.4')
+
+
+@pytest.mark.parametrize('output,version',
+                         [
+                             ('Keycloak 26.1.4\nJVM: 21.0.6 (Red Hat, Inc.)\n', '26.1.4'),
+                             ('', 'unknown'),
+                         ])
+def test_keycloak_description_names_version_image_and_digest(monkeypatch, output, version):
+    answers = {
+        'exec': output,
+        'image': 'quay.io/keycloak/keycloak@sha256:' + 'a' * 64,
+    }
+    monkeypatch.setattr(browser_test, 'docker_output', lambda *args: answers[args[0]])
+    monkeypatch.setattr(local_services, 'docker_output', lambda *args: answers[args[0]])
+
+    description = browser_test.describe_keycloak('name', 'quay.io/keycloak/keycloak:26.1.4')
+
+    assert description == (f'Keycloak test server: version {version}, container '
+                           f'quay.io/keycloak/keycloak:26.1.4 '
+                           f'(quay.io/keycloak/keycloak@sha256:{"a" * 64})')

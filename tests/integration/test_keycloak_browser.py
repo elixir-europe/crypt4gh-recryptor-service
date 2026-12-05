@@ -1,4 +1,4 @@
-"""Opt-in real Keycloak, browser, user-service and compute-listener acceptance test.
+"""Opt-in real Keycloak, OpenBao, browser, user-service and compute-listener acceptance test.
 
 The Galaxy page is fulfilled locally because this test does not run a Galaxy instance.
 The browser, Keycloak, TLS connections, service listeners and Crypt4GH operations are real.
@@ -26,12 +26,20 @@ from nacl.public import PrivateKey
 import pytest
 
 from crypt4gh_test_data import header_for, public_key_pem, session_keys
-from local_services import (free_port,
+from local_services import (docker_image_digest,
+                            docker_output,
+                            environment_setting,
+                            free_port,
                             HttpsTestServer,
+                            PrerequisiteError,
+                            report_once,
                             serving_in_thread,
                             start_service_command,
                             stop_process_group,
                             tls_client)
+from openbao_server import MOUNT as OPENBAO_MOUNT
+from openbao_server import PATH_PREFIX as OPENBAO_PATH_PREFIX
+from openbao_server import running_openbao
 from service_settings import (as_environment,
                               environment_without_settings,
                               loaded_settings,
@@ -41,7 +49,8 @@ pytestmark = pytest.mark.skipif(
     os.environ.get('RUN_KEYCLOAK_BROWSER_TEST') != '1',
     reason='set RUN_KEYCLOAK_BROWSER_TEST=1 to run')
 
-IMAGE = 'quay.io/keycloak/keycloak:26.1.4'
+KEYCLOAK_IMAGE_ENVIRONMENT = 'C4GH_TEST_KEYCLOAK_IMAGE'
+DEFAULT_KEYCLOAK_IMAGE = 'quay.io/keycloak/keycloak:26.1.4'
 REALM = 'recryptor-test'
 PUBLIC_CLIENT = 'user-service'
 COMPUTE_CLIENT = 'compute-service'
@@ -220,6 +229,25 @@ def report_keycloak_startup(name: str, discovery: str) -> None:
     print(f'Keycloak startup diagnostics: {discovery}; {summary}', file=sys.stderr, flush=True)
 
 
+def keycloak_image() -> str:
+    """Return the image that C4GH_TEST_KEYCLOAK_IMAGE names, or else the pinned image."""
+    try:
+        return environment_setting(KEYCLOAK_IMAGE_ENVIRONMENT) or DEFAULT_KEYCLOAK_IMAGE
+    except PrerequisiteError as error:
+        pytest.fail(str(error), pytrace=False)
+
+
+def describe_keycloak(name: str, image: str) -> str:
+    """Name the version that the running Keycloak reports and the image it came from."""
+    output = docker_output('exec', name, '/opt/keycloak/bin/kc.sh', '--version')
+    version = next((line.removeprefix('Keycloak ').strip()
+                    for line in output.splitlines()
+                    if line.startswith('Keycloak ')),
+                   'unknown')
+    digest = docker_image_digest(image)
+    return f'Keycloak test server: version {version}, container {image} ({digest})'
+
+
 @contextmanager
 def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterator[str]:
     import_dir = tmp_path / 'import'
@@ -227,6 +255,7 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
     realm_file = import_dir / 'realm.json'
     realm_file.write_text(json.dumps(realm_import(callback)))
     realm_file.chmod(0o644)
+    image = keycloak_image()
     name = f'recryptor-keycloak-{secrets.token_hex(8)}'
     issuer = f'https://127.0.0.1:{port}/realms/{REALM}'
     created = False
@@ -249,7 +278,7 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
                 'KC_HTTPS_CERTIFICATE_FILE=/opt/keycloak/conf/server.pem',
                 '--env',
                 'KC_HTTPS_CERTIFICATE_KEY_FILE=/opt/keycloak/conf/server-key.pem',
-                IMAGE,
+                image,
                 'start-dev',
                 '--import-realm')
         created = True
@@ -277,6 +306,7 @@ def keycloak_container(tmp_path: Path, tls, port: int, callback: str) -> Iterato
                             'Keycloak fixture: Keycloak discovery ready',
                             file=sys.stderr,
                             flush=True)
+                        report_once(describe_keycloak(name, image))
                         break
                 except httpx.ConnectError:
                     discovery = 'discovery connection error'
@@ -440,9 +470,46 @@ def manual_user_service(working_dir: Path, environment: dict[str, str]):
 
 
 @contextmanager
+def compute_openbao(tmp_path: Path, tls) -> Iterator[dict[str, str]]:
+    """Run OpenBao with the compute client secret; yield the compute settings for it.
+
+    The server is selected as in the OpenBao integration tests: by default a container from the
+    pinned image, which this Docker-based test can always run.
+    """
+    print('Keycloak fixture: starting OpenBao', file=sys.stderr, flush=True)
+    try:
+        with running_openbao(tmp_path / 'openbao', tls) as openbao:
+            token_file = openbao.provision(CLIENT_SECRET)
+            yield {
+                'openbao_address': openbao.address,
+                'openbao_ca': str(tls.ca),
+                'openbao_token_file': str(token_file),
+                'openbao_mount': OPENBAO_MOUNT,
+                'openbao_path_prefix': OPENBAO_PATH_PREFIX,
+            }
+    except PrerequisiteError as error:
+        pytest.fail(f'OpenBao: {error}; check the documented prerequisites', pytrace=False)
+
+
+@contextmanager
 def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
                      pulsar_port: int) -> Iterator[str]:
     write_service_state(tmp_path, ServerMode.COMPUTE, tls, {'port': public_port})
+    with compute_openbao(tmp_path, tls) as openbao_settings:
+        yield from _compute_listener(tmp_path,
+                                     tls,
+                                     issuer,
+                                     public_port,
+                                     pulsar_port,
+                                     openbao_settings)
+
+
+def _compute_listener(tmp_path: Path,
+                      tls,
+                      issuer: str,
+                      public_port: int,
+                      pulsar_port: int,
+                      openbao_settings: dict[str, str]) -> Iterator[str]:
     settings = {
         'pulsar_host': '127.0.0.1',
         'pulsar_port': str(pulsar_port),
@@ -452,8 +519,7 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
         'keycloak_issuer': issuer,
         'keycloak_audience': COMPUTE_CLIENT,
         'keycloak_client_id': COMPUTE_CLIENT,
-        'keycloak_client_secret': CLIENT_SECRET,
-    }
+    } | openbao_settings
     process = start_service_command(
         tmp_path,
         'compute',

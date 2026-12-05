@@ -1,7 +1,8 @@
 """Recryption keeps Crypt4GH headers in memory on all three routes.
 
 The real runner and the locked Crypt4GH dependency recrypt synthetic headers. Only the remote
-compute key lookup of the user route and the sign-in and token checks are replaced.
+compute key lookup of the user route, the sign-in and token checks, and OpenBao are replaced.
+Compute keys are kept in InMemoryKv (see openbao_double).
 
 Observation method: ExposureMonitor wraps asyncio.create_subprocess_exec. It records the arguments
 and environment of each runner child. It also takes a snapshot of every file under the service
@@ -17,6 +18,8 @@ the child creates and removes between the two snapshots, files elsewhere, swap o
 import asyncio
 import base64
 from dataclasses import dataclass
+from datetime import timedelta
+from functools import partial
 import logging
 import os
 from pathlib import Path
@@ -28,6 +31,7 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service import user
 import crypt4gh_recryptor_service.compute as compute_module
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
+from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
 from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                get_compute_settings,
                                                get_user_settings,
@@ -48,6 +52,7 @@ from crypt4gh_test_data import (encode_header,
                                 public_key_pem,
                                 readable_session_keys,
                                 sealed_header)
+from openbao_double import InMemoryKv
 
 PASSPHRASE = 'non-secret-header-memory-passphrase'
 SESSION_KEY = b'header-memory-only-session-key!!'
@@ -222,11 +227,16 @@ def compute(exposure: Annotated[ExposureMonitor, pytest.fixture],
             startup_passphrase: Annotated[str, pytest.fixture]) -> Iterator[ComputeService]:
     setup_files(ServerMode.COMPUTE)
     settings = ComputeSettings()
+    store = ComputeStore(
+        InMemoryKv(),
+        KeyPolicy('cnk:', lifetime=timedelta(days=7), minimum_remaining=timedelta(seconds=60)),
+        partial(compute_module.generate_compute_keypair, settings, startup_passphrase))
     public_app, internal_app = FastAPI(), FastAPI()
     public_app.include_router(compute_module.public_router)
     internal_app.include_router(compute_module.internal_router)
     for app in (public_app, internal_app):
         app.dependency_overrides[get_compute_settings] = lambda: settings
+        app.dependency_overrides[compute_module.compute_store] = lambda: store
         app.state.private_key_passphrase = startup_passphrase
     # Authentication is covered in test_compute_auth; this module covers header handling.
     public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(

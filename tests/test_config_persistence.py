@@ -102,3 +102,20 @@ def test_passphrase_file_path_from_yaml_is_kept_and_from_environment_is_not_writ
     setup_files(mode)
     assert get_settings(mode).private_key_passphrase_file == '/from/environment'
     assert yaml.safe_load(config_file.read_text())['private_key_passphrase_file'] == '/from/yaml'
+
+
+@pytest.mark.parametrize('mode', [ServerMode.USER, ServerMode.COMPUTE])
+def test_setup_creates_no_compute_keys_and_keeps_an_existing_one(tmp_path, monkeypatch, mode):
+    # Compute keys and claims are kept in OpenBao; user mode never used compute_keys.
+    monkeypatch.chdir(tmp_path)
+    fresh = tmp_path / f'c4gh_recryptor_{mode.value}'
+
+    setup_files(mode)
+    assert not (fresh / 'compute_keys').exists()
+    assert (fresh / 'user_keys').is_dir() == (mode == ServerMode.USER)
+
+    legacy = fresh / 'compute_keys' / 'legacy-file'
+    legacy.parent.mkdir()
+    legacy.write_text('left as it is')
+    setup_files(mode)
+    assert legacy.read_text() == 'left as it is'

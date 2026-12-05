@@ -7,7 +7,7 @@ from typing import Annotated, AsyncIterator
 from urllib.parse import quote_plus
 
 from crypt4gh_recryptor_service.util import str_as_list
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import httpx
 from pydantic import (AfterValidator,
@@ -21,7 +21,6 @@ from pydantic import (AfterValidator,
                       StringConstraints,
                       UrlConstraints,
                       ValidationError)
-from starlette.types import Lifespan
 
 INTROSPECTION_TIMEOUT_SECS = 5
 
@@ -112,15 +111,6 @@ class KeycloakIntrospector:
         if not claims.valid_for(self._config):
             raise InvalidAccessToken
         return claims
-
-
-def keycloak_lifespan(config: KeycloakConfig) -> Lifespan[FastAPI]:
-    @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[dict]:
-        async with KeycloakIntrospector.connect(config) as introspector:
-            yield {'keycloak_introspector': introspector}
-
-    return lifespan
 
 
 bearer = HTTPBearer(auto_error=False)

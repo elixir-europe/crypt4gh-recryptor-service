@@ -44,11 +44,13 @@ def _user_keys(settings: UserSettings) -> UserKeys:
 
 def _serve_compute(settings: ComputeSettings, passphrase: str) -> None:
     try:
-        servers = compute_server.create_servers(settings, passphrase)
+        asyncio.run(compute_server.serve(settings, passphrase))
     except ValidationError as error:
         typer.echo(f'Invalid compute configuration: {error}', err=True)
         raise typer.Exit(code=1) from None
-    asyncio.run(compute_server.serve_until_either_stops(servers))
+    except compute_server.ComputeStartupError as error:
+        typer.echo(f'Compute startup failed: {error}', err=True)
+        raise typer.Exit(code=1) from None
 
 
 def _serve_user(settings: UserSettings, passphrase: str | None) -> None:

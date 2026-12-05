@@ -218,6 +218,11 @@ class ComputeSettings(Settings):
     pulsar_host: str = DEFAULT_HOST
     pulsar_port: int = 0
     pulsar_client_certificate: str = ''
+    openbao_address: str = ''
+    openbao_ca: str = ''
+    openbao_token_file: str = ''
+    openbao_mount: str = ''
+    openbao_path_prefix: str = ''
 
     @property
     def working_dir(self) -> Path:
@@ -302,10 +307,10 @@ def setup_files(server_mode: ServerMode) -> None:
     yml_config_file_path = _get_yml_config_file_path(working_dir)
 
     ensure_dirs(working_dir)
-    ensure_dirs(Path(working_dir, USER_KEYS_DIR))
-    if server_mode == ServerMode.COMPUTE:
-        # User mode does not use compute_keys. An existing one is left as it is.
-        ensure_dirs(Path(working_dir, COMPUTE_KEYS_DIR))
+    if server_mode == ServerMode.USER:
+        ensure_dirs(Path(working_dir, USER_KEYS_DIR))
+    # Neither mode uses compute_keys: compute mode keeps its keys and claims in OpenBao. An
+    # existing compute_keys directory is left as it is.
     ensure_dirs(Path(working_dir, HEADERS_DIR))
     ensure_dirs(Path(working_dir, CERT_DIR))
 
