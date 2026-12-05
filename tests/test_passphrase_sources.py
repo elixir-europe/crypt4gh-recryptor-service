@@ -78,6 +78,28 @@ def test_empty_environment_variable_is_a_configured_source(
     assert passphrase.source is PassphraseSource.ENVIRONMENT
 
 
+@pytest.mark.parametrize('value', ['from-environment', ''])
+def test_environment_variable_is_removed_after_it_is_read(
+        value: str, monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
+    monkeypatch.setenv(PASSPHRASE_VARIABLE, value)
+
+    passphrase = configured_passphrase('')
+
+    assert passphrase is not None
+    assert passphrase.value == value
+    assert PASSPHRASE_VARIABLE not in os.environ
+
+
+def test_compute_entry_point_removes_the_environment_variable(
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
+    monkeypatch.setenv(PASSPHRASE_VARIABLE, 'from-environment')
+
+    passphrase = require_configured_passphrase('')
+
+    assert passphrase.value == 'from-environment'
+    assert PASSPHRASE_VARIABLE not in os.environ
+
+
 def test_no_configured_source_gives_no_passphrase() -> None:
     assert configured_passphrase('') is None
 
