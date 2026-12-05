@@ -36,6 +36,7 @@ from crypt4gh_test_data import (encode_header,
                                 public_key_pem,
                                 session_keys)
 
+FIXTURE_PASSPHRASE = 'non-secret-compute-route-passphrase'
 VALID_HEADER_BYTES = b'header-bytes'
 RECRYPTED_HEADER_BYTES = b'rewritten-header'
 VALID_HEADER = encode_header(VALID_HEADER_BYTES)
@@ -132,6 +133,7 @@ def configured_client(
     internal_app.include_router(compute_module.internal_router)
     for app in (public_app, internal_app):
         app.dependency_overrides[get_compute_settings] = lambda: settings
+        app.state.private_key_passphrase = FIXTURE_PASSPHRASE
     # Authentication and TLS are exercised in test_compute_auth and
     # test_compute_listeners; these tests isolate the existing route behavior.
     public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(

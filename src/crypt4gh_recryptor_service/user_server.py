@@ -136,7 +136,7 @@ class UserService:
         self.sign_in = sign_in
 
 
-def create_service(settings: UserSettings) -> UserService:
+def create_service(settings: UserSettings, passphrase: str | None) -> UserService:
     config = UserAuthConfig.model_validate(settings)
     sign_in = SignIn(config)
 
@@ -152,6 +152,7 @@ def create_service(settings: UserSettings) -> UserService:
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.sign_in = sign_in
+    app.state.private_key_passphrase = passphrase
     app.dependency_overrides[get_user_settings] = lambda: settings
     configure_user_cors(app, settings.allowed_origins)
     app.include_router(router)

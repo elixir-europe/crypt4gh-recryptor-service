@@ -49,6 +49,7 @@ CLIENT_SECRET = 'test-compute-client-secret'
 USERNAME = 'test-user'
 PASSWORD = 'test-password'
 GALAXY_ORIGIN = 'https://galaxy.example.org'
+PASSPHRASE_VARIABLE = 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE'
 
 
 def realm_import(callback: str) -> dict:
@@ -425,7 +426,6 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
                      pulsar_port: int) -> Iterator[str]:
     write_service_state(tmp_path, ServerMode.COMPUTE, tls, {'port': public_port})
     settings = {
-        'private_key_passphrase': 'test-compute-passphrase',
         'pulsar_host': '127.0.0.1',
         'pulsar_port': str(pulsar_port),
         'pulsar_client_certificate': str(tls.client_certificate),
@@ -436,10 +436,12 @@ def compute_listener(tmp_path: Path, tls, issuer: str, public_port: int,
         'keycloak_client_id': COMPUTE_CLIENT,
         'keycloak_client_secret': CLIENT_SECRET,
     }
-    process = start_service_command(tmp_path,
-                                    'compute',
-                                    environment_without_settings() | as_environment(settings),
-                                    subprocess.DEVNULL)
+    process = start_service_command(
+        tmp_path,
+        'compute',
+        environment_without_settings() | as_environment(settings) |
+        {PASSPHRASE_VARIABLE: 'test-compute-passphrase'},
+        subprocess.DEVNULL)
     url = f'https://127.0.0.1:{public_port}'
     try:
         print('Keycloak fixture: waiting for compute listener', file=sys.stderr, flush=True)
@@ -504,7 +506,6 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                     'allowed_origins': [GALAXY_ORIGIN],
                 })
             settings = {
-                'private_key_passphrase': '',
                 'keycloak_issuer': issuer,
                 'keycloak_client_id': PUBLIC_CLIENT,
                 'keycloak_callback_url': callback,
@@ -517,7 +518,7 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                                               user_settings.user_public_key_path,
                                               '',
                                               'test'))
-                service = user_server.create_service(user_settings)
+                service = user_server.create_service(user_settings, '')
                 sign_in_urls = []
 
                 def browser(url):
@@ -617,7 +618,6 @@ def test_production_browser_launch_with_manual_sign_in(tmp_path, tls, monkeypatc
                                     'compute_port': compute_port,
                                 })
             settings = {
-                'private_key_passphrase': '',
                 'keycloak_issuer': issuer,
                 'keycloak_client_id': PUBLIC_CLIENT,
                 'keycloak_callback_url': callback,
@@ -633,7 +633,10 @@ def test_production_browser_launch_with_manual_sign_in(tmp_path, tls, monkeypatc
                 public_key = crypt4gh.keys.get_public_key(user_settings.user_public_key_path)
                 session_key = os.urandom(32)
                 payload = {'crypt4gh_header': header_for(public_key, session_key)}
-                environment = environment_without_settings() | as_environment(settings)
+                environment = (
+                    environment_without_settings() | as_environment(settings) | {
+                        PASSPHRASE_VARIABLE: ''
+                    })
                 with manual_user_service(tmp_path, environment) as (process, fallback):
                     with tls_client(tls, timeout=2) as client:
                         url = f'https://127.0.0.1:{user_port}'

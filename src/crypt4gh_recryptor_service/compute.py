@@ -19,6 +19,7 @@ from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
                                                ComputeRecryptHeaderToJobKeyResponse,
                                                ComputeRecryptHeaderToUserKeyParams,
                                                ComputeRecryptHeaderToUserKeyResponse)
+from crypt4gh_recryptor_service.passphrase import get_private_key_passphrase
 from crypt4gh_recryptor_service.storage import (ComputeKeypairFiles,
                                                 ComputeKeyPairIndexFile,
                                                 HashedStrFile,
@@ -41,6 +42,7 @@ async def get_compute_key_info(
     params: ComputeKeyInfoParams,
     settings: Annotated[ComputeSettings, Depends(get_compute_settings)],
     identity: Annotated[IntrospectionClaims, Depends(require_compute_token)],
+    passphrase: Annotated[str | None, Depends(get_private_key_passphrase)],
 ) -> ComputeKeyInfoResponse:
     try:
         public_key = canonical_public_key(params.user_public_key)
@@ -73,7 +75,7 @@ async def get_compute_key_info(
             await crypt4gh_generate_keypair(
                 compute_keypair.private_key_file.path,
                 compute_keypair.public_key_file.path,
-                settings.private_key_passphrase,
+                passphrase,
                 settings.private_key_comment,
                 verbose=settings.dev_mode)
         elif existing_key_files == 1:
@@ -109,13 +111,14 @@ def _lookup_compute_keypair_by_id_or_raise(
 async def _recrypt(settings: ComputeSettings,
                    compute_keypair: ComputeKeypairFiles,
                    header: bytes,
-                   encryption_key_path: Path) -> str:
+                   encryption_key_path: Path,
+                   passphrase: str | None) -> str:
     """Recrypt the header from the compute key to the encryption key; return it as base64."""
     out_header = await crypt4gh_recrypt_header(
         header,
         compute_keypair.private_key_file.path,
         encryption_key_path,
-        decryption_passphrase=settings.private_key_passphrase,
+        decryption_passphrase=passphrase,
         verbose=settings.dev_mode)
     return encode_header_payload(out_header)
 
@@ -124,12 +127,17 @@ async def _recrypt(settings: ComputeSettings,
 async def recrypt_header_to_job_key(
     params: ComputeRecryptHeaderToJobKeyParams,
     settings: Annotated[ComputeSettings, Depends(get_compute_settings)],
+    passphrase: Annotated[str | None, Depends(get_private_key_passphrase)],
 ) -> ComputeRecryptHeaderToJobKeyResponse:
     compute_keypair = _lookup_compute_keypair_by_id_or_raise(settings, params.compute_keypair_id)
     in_header = decode_header_payload(params.header)
     with request_staging_dir(settings.headers_dir) as directory:
         job_public_key_file = HashedStrFile(directory, params.job_public_key, write_to_storage=True)
-        out_header = await _recrypt(settings, compute_keypair, in_header, job_public_key_file.path)
+        out_header = await _recrypt(settings,
+                                    compute_keypair,
+                                    in_header,
+                                    job_public_key_file.path,
+                                    passphrase)
 
     return ComputeRecryptHeaderToJobKeyResponse(  # type: ignore
         header=out_header,  # type: ignore
@@ -143,13 +151,15 @@ async def recrypt_header_to_job_key(
 async def recrypt_header_to_user_key(
     params: ComputeRecryptHeaderToUserKeyParams,
     settings: Annotated[ComputeSettings, Depends(get_compute_settings)],
+    passphrase: Annotated[str | None, Depends(get_private_key_passphrase)],
 ) -> ComputeRecryptHeaderToUserKeyResponse:
     compute_keypair = _lookup_compute_keypair_by_id_or_raise(settings, params.compute_keypair_id)
     user_public_key_path = settings.user_keys_dir.joinpath(compute_keypair.user_hash)
     out_header = await _recrypt(settings,
                                 compute_keypair,
                                 decode_header_payload(params.header),
-                                user_public_key_path)
+                                user_public_key_path,
+                                passphrase)
 
     return ComputeRecryptHeaderToUserKeyResponse(
         header=out_header,  # type: ignore

@@ -55,6 +55,7 @@ AUTHORIZATION = {'Authorization': f'Bearer {ACCESS_TOKEN}'}
 CLIENT_ID = 'test-compute-client'
 CLIENT_SECRET = 'non-secret-test-client-secret'
 PASSPHRASE = 'non-secret-test-passphrase'
+PASSPHRASE_VARIABLE = 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE'
 
 
 class MockKeycloakTokenIntrospection(HttpsTestServer):
@@ -233,7 +234,6 @@ def settings_values(
         pinned_certificate: Annotated[Path, pytest.fixture],
         settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
     return {
-        'private_key_passphrase': PASSPHRASE,
         'dev_mode': 'false',
         'pulsar_host': '127.0.0.1',
         'pulsar_port': str(ports.pulsar),
@@ -249,7 +249,8 @@ def settings_values(
 
 @pytest.fixture
 def settings_env(settings_values: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
-    return as_environment(settings_values)
+    """The settings as C4GH_RECRYPTOR_ variables, and the passphrase from its environment source."""
+    return as_environment(settings_values) | {PASSPHRASE_VARIABLE: PASSPHRASE}
 
 
 @pytest.fixture
@@ -273,7 +274,7 @@ def compute_listeners(
         compute_state: Annotated[Path, pytest.fixture],
         compute_settings: Annotated[ComputeSettings, pytest.fixture]) -> Iterator[ComputeListeners]:
     with bound_to_process_streams(monkeypatch):
-        servers = compute_server.create_servers(compute_settings)
+        servers = compute_server.create_servers(compute_settings, PASSPHRASE)
     with serving_in_thread(
             compute_server.serve_until_either_stops(servers),
             servers,

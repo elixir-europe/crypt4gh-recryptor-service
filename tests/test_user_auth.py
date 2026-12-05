@@ -67,6 +67,7 @@ OTHER_ORIGIN = 'https://not-galaxy.example.org'
 COMPUTE_KEYPAIR_ID = 'cnk:synthetic'
 COMPUTE_ERROR_MARKER = 'synthetic-compute-error-detail'
 USER_KEY_PASSPHRASE = 'non-secret-user-key-passphrase'
+PASSPHRASE_VARIABLE = 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE'
 TOKEN_LIFETIME_FOR_EXPIRY = 3
 
 UserKeys = tuple[Path, Path]
@@ -335,6 +336,12 @@ def user_key_passphrase() -> str:
 
 
 @pytest.fixture
+def configured_passphrase(user_key_passphrase: Annotated[str, pytest.fixture]) -> str:
+    """Parametrize to change the passphrase that startup gives the service."""
+    return user_key_passphrase
+
+
+@pytest.fixture
 def token_lifetime() -> int:
     """Parametrize to change the access-token lifetime, in seconds, that Keycloak grants."""
     return 300
@@ -424,7 +431,6 @@ def user_settings_values(
         tls: Annotated[TlsMaterial, pytest.fixture],
         port: Annotated[int, pytest.fixture],
         endpoints: Annotated[Endpoints, pytest.fixture],
-        user_key_passphrase: Annotated[str, pytest.fixture],
         keycloak_tls_fault: Annotated[str | None, pytest.fixture],
         compute_tls_fault: Annotated[str | None, pytest.fixture],
         callback_path: Annotated[str, pytest.fixture],
@@ -432,7 +438,6 @@ def user_settings_values(
     """The user settings an operator would set as C4GH_RECRYPTOR_ variables."""
     return {
         'dev_mode': 'false',
-        'private_key_passphrase': user_key_passphrase,
         'keycloak_issuer': endpoints.keycloak_issuer,
         'keycloak_client_id': CLIENT_ID,
         'keycloak_callback_url': f'https://127.0.0.1:{port}{callback_path}',
@@ -481,7 +486,8 @@ def start_user_service(
                                                      pytest.fixture],
     mock_compute_key_info_endpoint: Annotated[MockComputeKeyInfoEndpoint, pytest.fixture],
     browser_can_open: Annotated[bool, pytest.fixture],
-    user_settings: Annotated[UserSettings, pytest.fixture]
+    user_settings: Annotated[UserSettings, pytest.fixture],
+    configured_passphrase: Annotated[str, pytest.fixture],
 ) -> Callable[[], ContextManager[UserService]]:
     """Start the user service; each start is a fresh process-equivalent with its own browser."""
     @contextmanager
@@ -490,7 +496,7 @@ def start_user_service(
         browser = RecordingBrowser(url, tls, browser_can_open)
         with recording_logs(monkeypatch) as logs, without_pytest_capture_handlers(monkeypatch):
             with bound_to_process_streams(monkeypatch):
-                service = user_server.create_service(user_settings)
+                service = user_server.create_service(user_settings, configured_passphrase)
             with serving_in_thread(
                     user_server.serve(service, browser), [service.server],
                     ready=lambda: bool(browser.urls),
@@ -566,7 +572,7 @@ def test_callback_with_trailing_slash_is_preserved_and_served(
 def test_unsupported_callback_path_is_rejected_at_startup(
         user_settings: Annotated[UserSettings, pytest.fixture]) -> None:
     with pytest.raises(ValidationError) as error:
-        user_server.create_service(user_settings)
+        user_server.create_service(user_settings, None)
 
     assert error.value.errors()[0]['loc'] == ('keycloak_callback_url',)
 
@@ -579,11 +585,12 @@ def test_user_command_opens_one_sign_in_and_serves_recryption_after_it(
                                                          pytest.fixture],
         mock_compute_key_info_endpoint: Annotated[MockComputeKeyInfoEndpoint, pytest.fixture],
         user_settings: Annotated[UserSettings, pytest.fixture],
-        user_settings_values: Annotated[dict[str, str], pytest.fixture]) -> None:
+        user_settings_values: Annotated[dict[str, str], pytest.fixture],
+        configured_passphrase: Annotated[str, pytest.fixture]) -> None:
     browser = CommandBrowser(tmp_path)
     environment = (
         environment_without_settings() | as_environment(user_settings_values) | {
-            'BROWSER': str(browser.command)
+            PASSPHRASE_VARIABLE: configured_passphrase, 'BROWSER': str(browser.command)
         })
     output_path = tmp_path / 'user-command.log'
     with open(output_path, 'wb') as output:
@@ -619,7 +626,8 @@ def test_user_command_generates_the_user_keypair_when_absent(
                                                          pytest.fixture],
         mock_compute_key_info_endpoint: Annotated[MockComputeKeyInfoEndpoint, pytest.fixture],
         user_settings: Annotated[UserSettings, pytest.fixture],
-        user_settings_values: Annotated[dict[str, str], pytest.fixture]) -> None:
+        user_settings_values: Annotated[dict[str, str], pytest.fixture],
+        configured_passphrase: Annotated[str, pytest.fixture]) -> None:
     # The user_settings fixture has already copied a key pair into the working directory; remove
     # it so the command must generate one itself, as it would on first start.
     private_key = user_settings.user_private_key_path
@@ -631,7 +639,7 @@ def test_user_command_generates_the_user_keypair_when_absent(
     browser = CommandBrowser(tmp_path)
     environment = (
         environment_without_settings() | as_environment(user_settings_values) | {
-            'BROWSER': str(browser.command)
+            PASSPHRASE_VARIABLE: configured_passphrase, 'BROWSER': str(browser.command)
         })
     process = start_service_command(tmp_path, 'user', environment, subprocess.DEVNULL)
     try:
@@ -684,7 +692,7 @@ def test_signed_in_recryption_sends_token_only_to_compute(
     assert ACCESS_TOKEN not in response.text
 
 
-@pytest.mark.parametrize('settings_overrides', [{'private_key_passphrase': USER_KEY_PASSPHRASE}])
+@pytest.mark.parametrize('configured_passphrase', [USER_KEY_PASSPHRASE])
 def test_unencrypted_user_key_works_with_configured_passphrase(
         user_service: Annotated[UserService, pytest.fixture]) -> None:
     assert user_service.complete_sign_in().status_code == 200
@@ -1040,7 +1048,7 @@ def test_invalid_setting_is_named_at_startup(
     [setting] = settings_overrides
 
     with pytest.raises(ValidationError) as error:
-        user_server.create_service(user_settings)
+        user_server.create_service(user_settings, None)
 
     assert [problem['loc'] for problem in error.value.errors()] == [(setting,)]
     assert 'password' not in str(error.value)

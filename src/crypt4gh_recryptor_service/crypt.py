@@ -124,7 +124,7 @@ async def crypt4gh_recrypt_header(
 
 async def crypt4gh_generate_keypair(private_key_path: Path,
                                     public_key_path: Path,
-                                    passphrase: str,
+                                    passphrase: str | None,
                                     comment: str,
                                     verbose: bool = False) -> None:
     await _run_crypt_runner('generate-keypair',

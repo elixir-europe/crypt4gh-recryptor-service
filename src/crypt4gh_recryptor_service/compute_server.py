@@ -51,22 +51,25 @@ def _trust_pinned_certificate_only(certificate: x509.Certificate,
     return context
 
 
-def _public_app(keycloak: KeycloakConfig) -> FastAPI:
+def _public_app(keycloak: KeycloakConfig, passphrase: str) -> FastAPI:
     app = create_app(lifespan=keycloak_lifespan(keycloak))
+    app.state.private_key_passphrase = passphrase
     app.include_router(public_router)
     return app
 
 
-def _internal_app() -> FastAPI:
+def _internal_app(passphrase: str) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.private_key_passphrase = passphrase
     app.include_router(internal_router)
     return app
 
 
-def _public_server(config: ComputeListenersConfig, keycloak: KeycloakConfig) -> uvicorn.Server:
+def _public_server(config: ComputeListenersConfig, keycloak: KeycloakConfig,
+                   passphrase: str) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
-            _public_app(keycloak),
+            _public_app(keycloak, passphrase),
             host=config.host,
             port=config.port,
             ssl_certfile=config.certfile_path,
@@ -74,10 +77,10 @@ def _public_server(config: ComputeListenersConfig, keycloak: KeycloakConfig) -> 
         ))
 
 
-def _internal_server(config: ComputeListenersConfig) -> uvicorn.Server:
+def _internal_server(config: ComputeListenersConfig, passphrase: str) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
-            _internal_app(),
+            _internal_app(passphrase),
             host=config.pulsar_host,
             port=config.pulsar_port,
             ssl_certfile=config.certfile_path,
@@ -88,11 +91,11 @@ def _internal_server(config: ComputeListenersConfig) -> uvicorn.Server:
         ))
 
 
-def create_servers(settings: ComputeSettings) -> list[uvicorn.Server]:
+def create_servers(settings: ComputeSettings, passphrase: str) -> list[uvicorn.Server]:
     """Build the public and the Pulsar servers; raises ValidationError for invalid settings."""
     config = ComputeListenersConfig.model_validate(settings)
     keycloak = KeycloakConfig.model_validate(settings)
-    return [_public_server(config, keycloak), _internal_server(config)]
+    return [_public_server(config, keycloak, passphrase), _internal_server(config, passphrase)]
 
 
 async def serve_until_either_stops(servers: list[uvicorn.Server]) -> None:

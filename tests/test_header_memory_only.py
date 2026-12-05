@@ -35,6 +35,7 @@ from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                setup_files,
                                                UserSettings)
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
+from crypt4gh_recryptor_service.passphrase import configured_passphrase, get_private_key_passphrase
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import httpx
@@ -173,6 +174,14 @@ def exposure(tmp_path: Annotated[Path, pytest.fixture],
     return monitor
 
 
+@pytest.fixture
+def startup_passphrase(exposure: Annotated[ExposureMonitor, pytest.fixture]) -> str:
+    """The passphrase as startup reads it from its environment source, once."""
+    passphrase = configured_passphrase('')
+    assert passphrase is not None
+    return passphrase.value
+
+
 class ComputeService:
     def __init__(self, public: TestClient, internal: TestClient) -> None:
         self.public = public
@@ -209,7 +218,8 @@ class ComputeService:
 
 
 @pytest.fixture
-def compute(exposure: Annotated[ExposureMonitor, pytest.fixture]) -> Iterator[ComputeService]:
+def compute(exposure: Annotated[ExposureMonitor, pytest.fixture],
+            startup_passphrase: Annotated[str, pytest.fixture]) -> Iterator[ComputeService]:
     setup_files(ServerMode.COMPUTE)
     settings = ComputeSettings()
     public_app, internal_app = FastAPI(), FastAPI()
@@ -217,6 +227,7 @@ def compute(exposure: Annotated[ExposureMonitor, pytest.fixture]) -> Iterator[Co
     internal_app.include_router(compute_module.internal_router)
     for app in (public_app, internal_app):
         app.dependency_overrides[get_compute_settings] = lambda: settings
+        app.state.private_key_passphrase = startup_passphrase
     # Authentication is covered in test_compute_auth; this module covers header handling.
     public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(
         iss='https://realm.test', sub='user-a')
@@ -235,6 +246,7 @@ class UserService:
 @pytest.fixture
 def user_service(
         exposure: Annotated[ExposureMonitor, pytest.fixture],
+        startup_passphrase: Annotated[str, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> Iterator[UserService]:
     setup_files(ServerMode.USER)
     settings = UserSettings()
@@ -254,7 +266,9 @@ def user_service(
 
     monkeypatch.setattr(user, 'fetch_compute_key_info', fetch_compute_key_info)
     overrides = {
-        get_user_settings: lambda: settings, user.require_user_sign_in: lambda: 'test-token'
+        get_user_settings: lambda: settings,
+        get_private_key_passphrase: lambda: startup_passphrase,
+        user.require_user_sign_in: lambda: 'test-token',
     }
     user.app.dependency_overrides.update(overrides)
     try:

@@ -11,6 +11,7 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service import user
 from crypt4gh_recryptor_service.config import get_user_settings, UserSettings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
+from crypt4gh_recryptor_service.passphrase import get_private_key_passphrase
 from fastapi.testclient import TestClient
 import pytest
 
@@ -35,11 +36,13 @@ def settings(tmp_path: Annotated[Path, pytest.fixture],
 @pytest.fixture
 def client(settings: Annotated[UserSettings, pytest.fixture]) -> Iterator[TestClient]:
     user.app.dependency_overrides[get_user_settings] = lambda: settings
+    user.app.dependency_overrides[get_private_key_passphrase] = lambda: None
     try:
         with TestClient(user.app) as test_client:
             yield test_client
     finally:
         user.app.dependency_overrides.pop(get_user_settings)
+        user.app.dependency_overrides.pop(get_private_key_passphrase)
 
 
 def test_recryption_before_sign_in_is_rejected(
