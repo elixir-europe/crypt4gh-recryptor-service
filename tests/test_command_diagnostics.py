@@ -13,6 +13,7 @@ from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh
 from nacl.public import PrivateKey
 import pytest
 
+from crypt4gh_debug_log import debug_log_config, secrets_in
 from crypt4gh_test_data import public_key_pem, readable_session_keys, sealed_header
 
 MARKER = 'non-secret-passphrase-marker'
@@ -61,6 +62,24 @@ def test_key_generation_keeps_passphrase_out_of_process_and_diagnostics(
     crypt4gh.keys.get_private_key(private_path, lambda: MARKER)
     assert all(
         MARKER.encode() not in path.read_bytes() for path in tmp_path.rglob('*') if path.is_file())
+
+
+def test_key_generation_does_not_apply_an_inherited_crypt4gh_logging_configuration(
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
+        capfd: Annotated[pytest.CaptureFixture[str], pytest.fixture]) -> None:
+    config, log_file = debug_log_config(tmp_path)
+    monkeypatch.setenv('C4GH_LOG', str(config))
+    private_path = tmp_path / 'compute.priv'
+    public_path = tmp_path / 'compute.pub'
+
+    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test', verbose=True))
+
+    private_hex = crypt4gh.keys.get_private_key(private_path, lambda: MARKER).hex()
+    captured = capfd.readouterr()
+    secrets = [MARKER, private_hex, private_hex.upper()]
+    assert not secrets_in(captured.out + captured.err, secrets)
+    assert not log_file.exists() or not secrets_in(log_file.read_text(), secrets)
 
 
 def test_recryption_keeps_passphrase_private_and_produces_usable_header(
