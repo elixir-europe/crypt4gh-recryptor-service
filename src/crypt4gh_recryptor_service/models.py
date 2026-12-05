@@ -1,5 +1,4 @@
 from datetime import datetime
-from pathlib import Path
 from typing import Union
 
 from crypt4gh_recryptor_service.validators import to_iso
@@ -54,11 +53,3 @@ class ComputeRecryptHeaderToUserKeyParams(ApiModel):
 
 class ComputeRecryptHeaderToUserKeyResponse(ComputeKeyInfo):
     header: str = Field(..., min_length=1, alias='crypt4gh_header')
-
-
-class ResolvedComputeKeypair(ApiModel):
-    key_info: ComputeKeyInfo
-    is_expired: bool
-    compute_public_key_path: Path
-    compute_private_key_path: Path
-    user_public_key_path: Path
