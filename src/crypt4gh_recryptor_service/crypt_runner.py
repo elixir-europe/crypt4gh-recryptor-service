@@ -16,12 +16,16 @@ from typing import Any
 import crypt4gh.header
 import crypt4gh.keys
 from crypt4gh_recryptor.operations import do_generate_keypair, do_recrypt_stream
+from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
+from nacl.public import PrivateKey
 
 # The runner keeps the exit statuses of crypt4gh_recryptor.operations.do_recrypt_header, so
 # callers keep the same contract.
 DECRYPTION_KEY_UNUSABLE = 1
 ENCRYPTION_KEY_UNUSABLE = 2
 HEADER_UNREADABLE = 3
+
+KEY_LENGTH = 32
 
 
 class OperationFailed(Exception):
@@ -77,6 +81,43 @@ _OPERATIONS: dict[str, Callable[[argparse.Namespace, dict[str, Any]], bytes]] = 
 }
 
 
+class _PassphraseRequired(Exception):
+    pass
+
+
+def inspect_keypair(private_key: str, public_key: str, passphrase: str | None) -> KeyPairStatus:
+    passphrase_used = False
+
+    def provide_passphrase() -> str:
+        # The library calls this only for an encrypted private key.
+        nonlocal passphrase_used
+        if not passphrase:
+            raise _PassphraseRequired
+        passphrase_used = True
+        return passphrase
+
+    try:
+        public_bytes = crypt4gh.keys.get_public_key(public_key)
+        private_bytes = crypt4gh.keys.get_private_key(private_key, provide_passphrase)
+        if len(public_bytes) != KEY_LENGTH or len(private_bytes) != KEY_LENGTH:
+            return KeyPairStatus.UNUSABLE
+        derived_public_bytes = bytes(PrivateKey(private_bytes).public_key)
+    except _PassphraseRequired:
+        return KeyPairStatus.PASSPHRASE_REQUIRED
+    except (Exception, SystemExit):
+        # After the passphrase is used, a failure cannot tell a wrong passphrase from a
+        # damaged encrypted key. The library raises or exits, depending on the key format.
+        if passphrase_used:
+            return KeyPairStatus.COULD_NOT_UNLOCK
+        return KeyPairStatus.UNUSABLE
+
+    if derived_public_bytes != public_bytes:
+        return KeyPairStatus.MISMATCHED
+    if passphrase_used:
+        return KeyPairStatus.UNLOCKED_MATCHING
+    return KeyPairStatus.UNENCRYPTED_MATCHING
+
+
 def _parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest='operation', required=True)
@@ -87,6 +128,9 @@ def _parse_arguments() -> argparse.Namespace:
     recrypt = commands.add_parser('recrypt')
     recrypt.add_argument('--decryption-key', required=True)
     recrypt.add_argument('--encryption-key', required=True)
+    inspect = commands.add_parser('inspect-keypair')
+    inspect.add_argument('--private-key', required=True)
+    inspect.add_argument('--public-key', required=True)
     return parser.parse_args()
 
 
@@ -96,6 +140,10 @@ def main() -> int:
     result_pipe = sys.stdout.buffer
     # Library messages go to stderr, so stdout carries only the operation's result.
     with contextlib.redirect_stdout(sys.stderr):
+        # Inspection gives its result only as the exit status, and every result is nonzero, so
+        # it is not one of the operations in the table.
+        if args.operation == 'inspect-keypair':
+            return inspect_keypair(args.private_key, args.public_key, payload['passphrase'])
         try:
             result = _OPERATIONS[args.operation](args, payload)
         except OperationFailed as failure:

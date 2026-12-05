@@ -7,9 +7,14 @@ from pathlib import Path
 import sys
 
 from crypt4gh_recryptor_service.crypt_runner import DECRYPTION_KEY_UNUSABLE, HEADER_UNREADABLE
+from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
 from fastapi import HTTPException
 
 MALFORMED_HEADER_DETAIL = 'Malformed or undecryptable crypt4gh_header'
+
+# C4GH_LOG names a logging configuration that the library applies during key generation;
+# the library logs private key material at debug level.
+_WITHHELD_ENVIRONMENT_VARIABLES = frozenset({'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', 'C4GH_LOG'})
 
 
 class CryptCommandError(RuntimeError):
@@ -38,11 +43,22 @@ async def _run_crypt_runner(operation: str,
                             passphrase: str | None,
                             **secrets: str) -> bytes:
     """Run one operation; stdin carries the passphrase and other secrets; return stdout."""
+    exit_code, stdout = await _run_runner_process(operation, arguments, passphrase, **secrets)
+    if exit_code:
+        raise CryptCommandError(operation, exit_code)
+    return stdout
+
+
+async def _run_runner_process(operation: str,
+                              arguments: list[str],
+                              passphrase: str | None,
+                              **secrets: str) -> tuple[int, bytes]:
+    """Run the operation and return its exit status and stdout."""
     # Do not inherit a credential even when it came from a differently named
     # environment variable. Only the pipe carries it to the child.
     env = {
         name: value for name,
-        value in os.environ.items() if name != 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE' and
+        value in os.environ.items() if name not in _WITHHELD_ENVIRONMENT_VARIABLES and
         (not passphrase or (passphrase not in name and passphrase not in value))
     }
     try:
@@ -65,9 +81,21 @@ async def _run_crypt_runner(operation: str,
         process.kill()
         await process.wait()
         raise
-    if process.returncode:
-        raise CryptCommandError(operation, process.returncode)
-    return stdout
+    assert process.returncode is not None
+    return process.returncode, stdout
+
+
+async def crypt4gh_inspect_keypair(private_key_path: Path,
+                                   public_key_path: Path,
+                                   passphrase: str | None) -> KeyPairStatus:
+    operation = 'inspect-keypair'
+    exit_code, _stdout = await _run_runner_process(
+        operation, ['--private-key', str(private_key_path), '--public-key', str(public_key_path)],
+        passphrase)
+    try:
+        return KeyPairStatus(exit_code)
+    except ValueError:
+        raise CryptCommandError(operation, exit_code) from None
 
 
 async def crypt4gh_recrypt_header(
