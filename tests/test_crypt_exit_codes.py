@@ -1,8 +1,9 @@
 """The Crypt4GH runner's exit codes mapped to the service's HTTP responses.
 
 The real crypt4gh-recryptor runner is used so the exit codes are the library's, not a stand-in:
-a usable header round-trips, an unreadable decryption key maps to a 422, and an unusable
-encryption key propagates as a command error instead of being reported as a malformed header.
+a usable header round-trips, an unreadable decryption key or a malformed header maps to a 422, and
+an unusable encryption key propagates as a command error instead of being reported as a malformed
+header.
 """
 
 import asyncio
@@ -77,6 +78,19 @@ def test_recryption_with_an_unusable_decryption_key_reports_422(
 
     with pytest.raises(HTTPException) as excinfo:
         _recrypt(keypairs, input_header, keypairs.compute_public, keypairs.recipient_public)
+
+    assert excinfo.value.status_code == 422
+    assert excinfo.value.detail == 'Malformed or undecryptable crypt4gh_header'
+
+
+def test_recryption_of_a_malformed_header_reports_422(
+        keypairs: Annotated[Keypair, pytest.fixture]) -> None:
+    # The runner cannot parse the header and exits 3.
+    with pytest.raises(HTTPException) as excinfo:
+        _recrypt(keypairs,
+                 b'not a Crypt4GH header',
+                 keypairs.compute_private,
+                 keypairs.recipient_public)
 
     assert excinfo.value.status_code == 422
     assert excinfo.value.detail == 'Malformed or undecryptable crypt4gh_header'
