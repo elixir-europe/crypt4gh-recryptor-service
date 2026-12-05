@@ -8,9 +8,9 @@
 
 **Tech Stack:** Python 3.10+, Typer, pydantic-settings, PyYAML, Crypt4GH 1.7, the locked `crypt4gh-recryptor` revision and pytest.
 
-**Spec:** [User-side secret storage design](../specs/2026-12-04-user-key-storage-design.md), revision `52c7289` with the approval recorded in the commit that adds this plan.
+**Spec:** [User-side secret storage design](../specs/2026-12-04-user-key-storage-design.md), revision `8324a37`.
 
-**Status:** Plan for user review. No implementation is authorized until the user approves this plan.
+**Status:** The user approved this plan on 2026-12-05. It was revised the same day to apply review fixes; the revision is for user review.
 
 ## Global constraints
 
@@ -40,10 +40,12 @@
 | `src/crypt4gh_recryptor_service/passphrase.py` (new) | Select and read the passphrase source for a mode. Report the source without its value. |
 | `src/crypt4gh_recryptor_service/legacy_secrets.py` (new) | Detect a passphrase in the mode's YAML or `.env` before any rewrite. |
 | `src/crypt4gh_recryptor_service/user_keys.py` (new) | User key pair startup: validation, generation consent, generation and cleanup. |
-| `src/crypt4gh_recryptor_service/config.py` | Remove the known default and the YAML passphrase field. Add `private_key_passphrase_file`. Remove `UserSettings.compute_public_key_path`. Create `compute_keys` only in compute mode. |
-| `src/crypt4gh_recryptor_service/main.py` | Call the legacy check before `setup_files`, then select the passphrase, then run user key startup before the service starts. |
+| `src/crypt4gh_recryptor_service/config.py` | Remove the known default and the `private_key_passphrase` field from the settings model. Add `private_key_passphrase_file`. Remove `UserSettings.compute_public_key_path`. Create `compute_keys` only in compute mode. |
+| `src/crypt4gh_recryptor_service/main.py` | Call the legacy check before settings are loaded for the first time, then select the passphrase, then run user key startup before the service starts. Make the selected passphrase available to the services. |
+| `src/crypt4gh_recryptor_service/{user,compute}.py` | Use the selected passphrase instead of `settings.private_key_passphrase` for user recryption and for compute key generation and recryption. |
 | `README.md` | Passphrase sources, migration from YAML and `.env`, the unencrypted-key warning and the TLS leaf-key protections. |
-| `tests/test_key_inspection.py`, `tests/test_passphrase_sources.py`, `tests/test_user_key_startup.py` (new); `tests/test_config_persistence.py`, `tests/test_user_recryption.py`, `tests/test_command_diagnostics.py` | Behavior tests listed in each task. |
+| `tests/test_key_inspection.py`, `tests/test_passphrase_sources.py`, `tests/test_user_key_startup.py` (new); `tests/test_config_persistence.py`, `tests/test_user_recryption.py`, `tests/test_command_diagnostics.py`, `tests/test_compute_routes.py` | Behavior tests listed in each task. |
+| `tests/test_user_auth.py`, `tests/test_compute_listeners.py`, `tests/integration/test_keycloak_browser.py` | Move these tests from the `private_key_passphrase` setting to the new passphrase sources. Keep what each test covers. |
 
 ## Task 1: Inspect a key pair through the private runner (tracer bullet)
 
@@ -60,30 +62,35 @@ This task tests the spec's source-inspection claims first. If the result does no
 
 ## Task 2: Passphrase sources and legacy secrets (both modes)
 
-**Interface:** `passphrase.py` returns the selected passphrase and a source label (`environment`, `file` or `prompt`) for a mode. Order: environment variable `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE`, then the file named by `private_key_passphrase_file` or `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE_FILE`, then the prompt in user mode only. Read the passphrase variable from the process environment only, not through the `.env` loader. `legacy_secrets.py` fails startup with removal and migration guidance when the mode's YAML has the passphrase field or the mode's `.env` has the passphrase variable.
+**Interface:** `passphrase.py` returns the selected passphrase and a source label (`environment`, `file` or `prompt`) for a mode. Order: environment variable `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE`, then the file named by `private_key_passphrase_file` or `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE_FILE`, then the prompt in user mode only. Read the passphrase variable from the process environment only, not through the `.env` loader. `legacy_secrets.py` fails startup with removal and migration guidance when the mode's YAML has the passphrase field or the `.env` file that the mode reads has the passphrase variable. It reads these files directly and runs before settings are loaded for the first time, including loads at module import such as `user.py:12`. Reason: after the field is removed from the settings model, loading settings from a file that still contains it raises a pydantic `ValidationError` whose text includes the value. A source-level check with a synthetic value confirmed this.
+
+The selected passphrase reaches user recryption and compute key generation and recryption without a settings field. Keep it in memory only.
 
 - [ ] **Write failing tests** for both modes:
   - Source order, and failure without fallback when the selected source is missing or unreadable.
   - File decoding: UTF-8 only, invalid encoding rejected, at most one final LF or CRLF removed, all other characters kept.
   - A YAML passphrase field fails startup before any rewrite, also when the environment variable is set. The YAML file is unchanged afterwards and the value is not printed. This includes the known default value.
   - A `.env` passphrase variable fails startup the same way. Other `.env` settings still load.
+  - Start the real `user` and `compute` commands with a synthetic passphrase in YAML and, separately, in `.env`. The value appears in no output, traceback or log.
   - No passphrase is written to YAML. The file-path setting may be written. The known default no longer exists.
   - The startup message names the source and never the value.
   - Compute mode never prompts. Without an unattended source, compute startup fails with guidance, also when a pseudo-terminal is attached.
+  - Compute regression in `tests/test_compute_routes.py`: with the passphrase from the environment variable and, separately, from the file, compute key generation and both recryption routes still work.
   - Replace the existing `tests/test_config_persistence.py` cases that depend on the old passphrase behavior. Keep the `keycloak_client_secret` cases unchanged.
-- [ ] **Verify red**, then implement both modules and the `config.py` changes. Call the legacy check in `main.py` before `setup_files`.
-- [ ] **Verify green, then refactor.** Record the checkpoint. Rerun `uv run --locked pytest tests/test_passphrase_sources.py tests/test_config_persistence.py`.
+  - Move `tests/test_user_auth.py`, `tests/test_compute_listeners.py` and `tests/integration/test_keycloak_browser.py` to the new passphrase sources. Each test keeps its coverage.
+- [ ] **Verify red**, then implement both modules, the `config.py` changes and the passphrase connection in `main.py`, `user.py` and `compute.py`. Call the legacy check before settings are loaded for the first time.
+- [ ] **Verify green, then refactor.** Record the checkpoint. Rerun `uv run --locked pytest tests/test_passphrase_sources.py tests/test_config_persistence.py tests/test_compute_routes.py tests/test_compute_listeners.py tests/test_user_auth.py`.
 
 ## Task 3: User key pair startup
 
-**Interface:** `user_keys.py` runs before the user HTTPS service starts. It either returns a validated state (key path, passphrase or none) or ends startup with non-secret guidance. Prompts use a secure terminal prompt. The function that reads input can be replaced in fast tests. At least one end-to-end test drives the real `user` command through a pseudo-terminal.
+**Interface:** `user_keys.py` runs before the user HTTPS service starts. It either returns a validated state (key path, passphrase or none) or ends startup with non-secret guidance. A secure terminal prompt means: the service first checks that a real terminal is attached, then reads input without echo. If no terminal is attached, the service does not prompt; it never uses the `getpass` fallback that reads standard input with a warning. This applies to the consent prompt and the passphrase prompts. The function that reads input can be replaced in fast tests. At least one end-to-end test drives the real `user` command through a pseudo-terminal.
 
 - [ ] **Write failing tests for existing keys:**
   - A matching encrypted pair starts the service. A wrong passphrase from the prompt allows three attempts, then fails with a non-secret error. A wrong passphrase from an unattended source fails at once.
   - An unencrypted key starts with a warning and no prompt. If a source is configured, the output says it is not needed and does not say it was validated.
   - A mismatched pair, a single missing file and a malformed or unsupported key fail with guidance. Key files are unchanged afterwards.
 - [ ] **Write failing tests for generation** (both key files missing):
-  - Without a terminal, startup fails with guidance and creates no file.
+  - Without a terminal, startup fails with guidance and creates no file. This includes the case where standard input is a pipe that contains text: the service does not read it.
   - The user refuses at the consent prompt: no file is created. The consent prompt warns that a new pair cannot recover data encrypted for the old key.
   - Configured source: the new key uses that passphrase, the user is not asked to type it, and the output names the source. A following start with the same source unlocks the key.
   - Empty configured value: startup fails with guidance and creates no file.
