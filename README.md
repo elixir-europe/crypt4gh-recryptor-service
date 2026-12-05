@@ -218,6 +218,21 @@ Compute mode exposes three header-focused routes:
 
 These routes are header-only in this slice: the service receives and returns Crypt4GH header bytes (base64-encoded) and key metadata; no full encrypted body payload is sent through these API endpoints.
 
+### Header handling
+
+The service does not write Crypt4GH headers to files. This applies to the user-mode
+`POST /recrypt_header` route and both compute recryption routes. A short-lived runner process
+receives the input header through a private pipe and returns the recrypted header through a pipe.
+Headers and the key passphrase are not put in process arguments, the environment, logs or error
+responses. The `headers/` directory in the working directory now holds only temporary per-request
+public-key files, which the service removes when the request ends.
+
+Earlier versions wrote header files to `headers/`. The service does not remove files left by those
+versions. An operator can inspect and remove them manually.
+
+This statement covers only files written by this service. It does not cover how the operating system
+handles process memory, swap or crash dumps, or how Galaxy, Pulsar or other clients store headers.
+
 ## Browser access and CORS
 
 Only user mode is browser-facing, and it enables CORS only for the exact origins listed in
