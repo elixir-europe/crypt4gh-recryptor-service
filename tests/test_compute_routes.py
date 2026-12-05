@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -9,6 +10,7 @@ import traceback
 from types import SimpleNamespace
 from typing import Annotated, Any, Awaitable, Callable, Iterator, NamedTuple, NoReturn
 
+import crypt4gh.keys
 import crypt4gh_recryptor_service.compute as compute_module
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service.config import (ComputeSettings,
@@ -17,6 +19,8 @@ from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                setup_files,
                                                VERSION)
 import crypt4gh_recryptor_service.crypt as crypt_module
+from crypt4gh_recryptor_service.passphrase import (get_private_key_passphrase,
+                                                   require_configured_passphrase)
 from crypt4gh_recryptor_service.storage import ComputeKeyPairIndexFile
 from crypt4gh_recryptor_service.util import ensure_dirs
 from fastapi import FastAPI, HTTPException
@@ -25,7 +29,12 @@ import httpx
 from nacl.public import PrivateKey
 import pytest
 
-from crypt4gh_test_data import encode_header, MALFORMED_HEADER_DETAIL, public_key_pem
+from crypt4gh_test_data import (encode_header,
+                                header_for,
+                                MALFORMED_HEADER_DETAIL,
+                                public_key_from_pem,
+                                public_key_pem,
+                                session_keys)
 
 VALID_HEADER_BYTES = b'header-bytes'
 RECRYPTED_HEADER_BYTES = b'rewritten-header'
@@ -841,3 +850,55 @@ def test_recrypt_header_to_user_key_returns_422_for_malformed_header(
 
     assert response.status_code == 422
     assert response.json() == {'detail': MALFORMED_HEADER_DETAIL}
+
+
+@pytest.mark.parametrize('source', ['environment', 'file'])
+def test_real_compute_keys_work_with_an_unattended_passphrase_source(
+        configured_client: Annotated[tuple[ComputeClients, ComputeSettings], pytest.fixture],
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
+        source: str) -> None:
+    secret = f'non-secret-compute-passphrase-from-{source}'
+    passphrase_file = ''
+    if source == 'environment':
+        monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', secret)
+    else:
+        monkeypatch.delenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', raising=False)
+        passphrase_file = str(tmp_path / 'compute-passphrase')
+        Path(passphrase_file).write_text(secret + '\n')
+    passphrase = require_configured_passphrase(passphrase_file)
+    client, settings = configured_client
+    for test_client in client:
+        test_client.app.dependency_overrides[get_private_key_passphrase] = lambda: passphrase.value
+    monkeypatch.setattr(compute_module,
+                        'crypt4gh_generate_keypair',
+                        crypt_module.crypt4gh_generate_keypair)
+    monkeypatch.setattr(compute_module,
+                        'crypt4gh_recrypt_header',
+                        crypt_module.crypt4gh_recrypt_header)
+    user = PrivateKey.generate()
+    job = PrivateKey.generate()
+    session_key = os.urandom(32)
+
+    key_info = _issue_compute_key(client, public_key_pem(user))
+    compute_public = public_key_from_pem(key_info['crypt4gh_compute_public_key'])
+    header = header_for(compute_public, session_key)
+    key_id = key_info['crypt4gh_compute_keypair_id']
+    to_job = client.post(
+        '/recrypt_header_to_job_key',
+        json={
+            'crypt4gh_header': header,
+            'crypt4gh_compute_keypair_id': key_id,
+            'crypt4gh_job_public_key': public_key_pem(job),
+        })
+    to_user = client.post(
+        '/recrypt_header_to_user_key',
+        json={
+            'crypt4gh_header': header, 'crypt4gh_compute_keypair_id': key_id
+        })
+
+    assert to_job.status_code == 200 and to_user.status_code == 200
+    assert session_keys(to_job.json()['crypt4gh_header'], job) == [session_key]
+    assert session_keys(to_user.json()['crypt4gh_header'], user) == [session_key]
+    private_key_file = next(settings.compute_keys_dir.rglob(f'{key_id}.priv'))
+    crypt4gh.keys.get_private_key(private_key_file, lambda: secret)

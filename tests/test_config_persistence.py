@@ -1,15 +1,24 @@
-"""Exercise compute configuration persistence across fresh settings loads."""
+"""Exercise configuration persistence across fresh settings loads."""
 
-from crypt4gh_recryptor_service.config import get_compute_settings, ServerMode, setup_files
+from crypt4gh_recryptor_service.config import (get_compute_settings,
+                                               get_settings,
+                                               get_user_settings,
+                                               ServerMode,
+                                               setup_files)
 import pytest
 import yaml
 
 
+def _clear_settings():
+    get_compute_settings.cache_clear()
+    get_user_settings.cache_clear()
+
+
 @pytest.fixture(autouse=True)
 def clear_settings_cache():
-    get_compute_settings.cache_clear()
+    _clear_settings()
     yield
-    get_compute_settings.cache_clear()
+    _clear_settings()
 
 
 def test_yaml_secret_survives_repeated_startup_and_environment_override(tmp_path, monkeypatch):
@@ -56,3 +65,40 @@ def test_external_secret_is_not_written_to_generated_yaml(tmp_path, monkeypatch,
     setup_files(ServerMode.COMPUTE)
     assert 'keycloak_client_secret' not in yaml.safe_load(config_file.read_text())
     assert marker not in config_file.read_text()
+
+
+PASSPHRASE_MARKER = 'non-secret-persistence-passphrase'
+
+
+@pytest.mark.parametrize('mode', [ServerMode.USER, ServerMode.COMPUTE])
+def test_setup_never_writes_a_passphrase_or_the_known_default(tmp_path, monkeypatch, mode):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', PASSPHRASE_MARKER)
+
+    setup_files(mode)
+    config_file = tmp_path / f'c4gh_recryptor_{mode.value}' / 'c4gh_config.yml'
+
+    written = config_file.read_text()
+    assert 'private_key_passphrase:' not in written
+    assert PASSPHRASE_MARKER not in written
+    assert 'Override me' not in written
+    assert not hasattr(get_settings(mode), 'private_key_passphrase')
+
+
+@pytest.mark.parametrize('mode', [ServerMode.USER, ServerMode.COMPUTE])
+def test_passphrase_file_path_from_yaml_is_kept_and_from_environment_is_not_written(
+        tmp_path, monkeypatch, mode):
+    monkeypatch.chdir(tmp_path)
+    config_dir = tmp_path / f'c4gh_recryptor_{mode.value}'
+    config_dir.mkdir()
+    config_file = config_dir / 'c4gh_config.yml'
+    config_file.write_text(yaml.safe_dump({'private_key_passphrase_file': '/from/yaml'}))
+
+    setup_files(mode)
+    assert yaml.safe_load(config_file.read_text())['private_key_passphrase_file'] == '/from/yaml'
+
+    _clear_settings()
+    monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE_FILE', '/from/environment')
+    setup_files(mode)
+    assert get_settings(mode).private_key_passphrase_file == '/from/environment'
+    assert yaml.safe_load(config_file.read_text())['private_key_passphrase_file'] == '/from/yaml'
