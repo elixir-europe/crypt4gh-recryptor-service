@@ -1,0 +1,110 @@
+"""Start the real service commands with their settings removed and mkcert fenced off."""
+
+import fcntl
+import os
+from pathlib import Path
+import pty
+import select
+import subprocess
+import sys
+import termios
+import time
+
+SERVICE_COMMAND = [sys.executable, '-m', 'crypt4gh_recryptor_service.main']
+
+
+def service_environment(cwd: Path, extra: dict[str, str]) -> dict[str, str]:
+    """The service's environment without its settings, and with mkcert fenced off.
+
+    A command that reaches TLS setup runs `mkcert -install`, which could create a CA and change
+    the trust stores of the machine running the tests. A stand-in `mkcert` that always fails
+    comes first on PATH, and CAROOT points into the test directory.
+    """
+    stand_in = cwd / 'fenced-tools'
+    stand_in.mkdir(exist_ok=True)
+    mkcert = stand_in / 'mkcert'
+    mkcert.write_text('#!/bin/sh\necho "mkcert must not run in this test" >&2\nexit 97\n')
+    mkcert.chmod(0o755)
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith('C4GH_')
+    }
+    return environment | {
+        'PATH': f"{stand_in}{os.pathsep}{os.environ['PATH']}",
+        'CAROOT': str(cwd / 'fenced-caroot'),
+    } | extra
+
+
+def run_service_command(mode: str, cwd: Path, extra: dict[str, str],
+                        stdin_text: str | None = None) -> tuple[int, str]:
+    """Run the command in a new session, so it has no controlling terminal."""
+    result = subprocess.run(SERVICE_COMMAND + [mode],
+                            cwd=cwd,
+                            env=service_environment(cwd, extra),
+                            input=stdin_text,
+                            stdin=subprocess.DEVNULL if stdin_text is None else None,
+                            capture_output=True,
+                            text=True,
+                            timeout=60,
+                            start_new_session=True)
+    return result.returncode, result.stdout + result.stderr
+
+
+def _take_controlling_terminal() -> None:
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+class TerminalSession:
+    """The command with a pseudo-terminal as its controlling terminal and standard streams."""
+    def __init__(self, mode: str, cwd: Path, extra: dict[str, str]) -> None:
+        self._primary, secondary = pty.openpty()
+        self.output = ''
+        self.process = subprocess.Popen(SERVICE_COMMAND + [mode],
+                                        cwd=cwd,
+                                        env=service_environment(cwd, extra),
+                                        stdin=secondary,
+                                        stdout=secondary,
+                                        stderr=secondary,
+                                        start_new_session=True,
+                                        preexec_fn=_take_controlling_terminal)
+        os.close(secondary)
+
+    def _read(self, timeout: float) -> bool:
+        """Read what is available; return False at end of output."""
+        ready, _, _ = select.select([self._primary], [], [], timeout)
+        if not ready:
+            return True
+        try:
+            chunk = os.read(self._primary, 4096)
+        except OSError:
+            return False
+        self.output += chunk.decode(errors='replace')
+        return bool(chunk)
+
+    def expect(self, text: str, timeout: float = 30) -> None:
+        deadline = time.monotonic() + timeout
+        while text not in self.output:
+            if time.monotonic() > deadline or not self._read(0.2):
+                raise AssertionError(f'{text!r} did not appear in:\n{self.output}')
+
+    def send(self, line: str) -> None:
+        os.write(self._primary, line.encode() + b'\n')
+
+    def finish(self, timeout: float = 60) -> int:
+        """Read to the end of output and return the exit status.
+
+        A command that waits for terminal input does not end, so this fails on the timeout.
+        """
+        deadline = time.monotonic() + timeout
+        while self._read(0.2):
+            if self.process.poll() is not None and not select.select([self._primary], [], [],
+                                                                     0)[0]:
+                break
+            if time.monotonic() > deadline:
+                raise AssertionError(f'the command waited for input:\n{self.output}')
+        return self.process.wait(timeout=10)
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        os.close(self._primary)

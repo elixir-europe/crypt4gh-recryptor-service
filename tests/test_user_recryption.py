@@ -11,11 +11,15 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service import user
 from crypt4gh_recryptor_service.config import get_user_settings, UserSettings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
-from crypt4gh_recryptor_service.passphrase import get_private_key_passphrase
+from crypt4gh_recryptor_service.passphrase import configured_passphrase, get_private_key_passphrase
+from crypt4gh_recryptor_service.user_keys import prepare_user_keys
 from fastapi.testclient import TestClient
+from nacl.public import PrivateKey
 import pytest
 
-from crypt4gh_test_data import header_for
+from crypt4gh_test_data import header_for, public_key_pem, session_keys
+from key_material import write_crypt4gh_private_key, write_crypt4gh_public_key
+from scripted_terminal import ScriptedTerminal
 
 CONFIGURED_PASSPHRASE = 'non-secret-user-key-passphrase'
 
@@ -93,3 +97,39 @@ def test_user_recryption_cleans_request_files(
         assert len(staged) == 1 and not staged[0].exists()
     finally:
         user.app.dependency_overrides.pop(user.require_user_sign_in)
+
+
+def test_recryption_after_validated_startup_uses_the_retained_passphrase(
+        settings: Annotated[UserSettings, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
+    user_key, compute_key = PrivateKey.generate(), PrivateKey.generate()
+    write_crypt4gh_private_key(settings.user_private_key_path, user_key, CONFIGURED_PASSPHRASE)
+    write_crypt4gh_public_key(settings.user_public_key_path, user_key)
+    keys = asyncio.run(
+        prepare_user_keys(settings, configured_passphrase(''), ScriptedTerminal(attached=False)))
+    session_key = os.urandom(32)
+
+    async def key_info(*args: object) -> SimpleNamespace:
+        return SimpleNamespace(
+            compute_public_key=public_key_pem(compute_key),
+            compute_keypair_id='cnk:test',
+            compute_keypair_expiration_date='2099-01-01T00:00:00+00:00')
+
+    monkeypatch.setattr(user, 'fetch_compute_key_info', key_info)
+    overrides = {
+        get_user_settings: lambda: settings,
+        get_private_key_passphrase: lambda: keys.passphrase,
+        user.require_user_sign_in: lambda: 'test-token',
+    }
+    user.app.dependency_overrides.update(overrides)
+    try:
+        with TestClient(user.app) as client:
+            response = client.post(
+                '/recrypt_header',
+                json={'crypt4gh_header': header_for(bytes(user_key.public_key), session_key)})
+    finally:
+        for dependency in overrides:
+            user.app.dependency_overrides.pop(dependency)
+
+    assert response.status_code == 200
+    assert session_keys(response.json()['crypt4gh_header'], compute_key) == [session_key]
