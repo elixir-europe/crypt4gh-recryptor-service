@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import logging
@@ -291,3 +291,61 @@ class HttpsTestServer:
                 pass
 
         return Handler
+
+
+class PrerequisiteError(RuntimeError):
+    """A prerequisite of an opt-in test is missing or misconfigured."""
+
+
+def environment_setting(name: str) -> str | None:
+    """Return a test environment variable; refuse one that is set but empty."""
+    value = os.environ.get(name)
+    if value == '':
+        raise PrerequisiteError(f'{name} is set but empty')
+    return value
+
+
+_pytest_config: pytest.Config | None = None
+_reported: set[str] = set()
+
+
+def set_pytest_config(config: pytest.Config) -> None:
+    global _pytest_config
+    _pytest_config = config
+
+
+def report_once(line: str) -> None:
+    """Show a line about the test environment, such as a server version, once per run.
+
+    The line goes to the terminal even when pytest captures output, so that results can be
+    traced to the server that produced them. It must not contain secrets.
+    """
+    if line in _reported:
+        return
+    _reported.add(line)
+    reporter = _pytest_config and _pytest_config.pluginmanager.get_plugin('terminalreporter')
+    if reporter is None:
+        print(line, file=sys.stderr, flush=True)
+        return
+    capture = _pytest_config.pluginmanager.get_plugin('capturemanager')
+    with capture.global_and_fixture_disabled() if capture else nullcontext():
+        reporter.write_line(line)
+
+
+def docker_output(*args: str) -> str:
+    """Return the output of an informational docker command, or '' if it fails."""
+    try:
+        result = subprocess.run(['docker', *args],
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL,
+                                text=True,
+                                timeout=60,
+                                check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return result.stdout.strip() if result.returncode == 0 else ''
+
+
+def docker_image_digest(image: str) -> str:
+    digests = docker_output('image', 'inspect', '--format', '{{join .RepoDigests ", "}}', image)
+    return digests or 'digest unknown'

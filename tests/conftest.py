@@ -8,6 +8,7 @@ from typing import Annotated
 
 import pytest
 
+from local_services import set_pytest_config
 from tls_certificates import create_tls_material, TlsMaterial
 
 _session_directories: list[tuple[str, str]] = []
@@ -23,6 +24,8 @@ def pytest_configure(config: pytest.Config) -> None:
     session_directory = tempfile.mkdtemp(prefix='c4gh-recryptor-tests-')
     _session_directories.append((os.getcwd(), session_directory))
     os.chdir(session_directory)
+    # report_once writes through this configuration's terminal reporter.
+    set_pytest_config(config)
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
