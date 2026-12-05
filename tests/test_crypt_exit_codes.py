@@ -6,6 +6,7 @@ encryption key propagates as a command error instead of being reported as a malf
 """
 
 import asyncio
+import base64
 import os
 from pathlib import Path
 from typing import Annotated, NamedTuple
@@ -14,7 +15,6 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair,
                                               crypt4gh_recrypt_header,
                                               CryptCommandError)
-from crypt4gh_recryptor_service.storage import HeaderFile
 from fastapi import HTTPException
 from nacl.public import PrivateKey
 import pytest
@@ -44,26 +44,24 @@ def keypairs(tmp_path_factory: Annotated[pytest.TempPathFactory, pytest.fixture]
     return Keypair(compute_private, compute_public, recipient_private, recipient_public)
 
 
-def _input_header(tmp_path: Path, keypairs: Keypair, session_key: bytes) -> HeaderFile:
+def _input_header(keypairs: Keypair, session_key: bytes) -> bytes:
     compute_public = crypt4gh.keys.get_public_key(keypairs.compute_public)
-    return HeaderFile(tmp_path, header_for(compute_public, session_key), write_to_storage=True)
+    return base64.b64decode(header_for(compute_public, session_key))
 
 
-def _recrypt(keypairs: Keypair,
-             input_header: HeaderFile,
-             decryption_key: Path,
+def _recrypt(keypairs: Keypair, input_header: bytes, decryption_key: Path,
              encryption_key: Path) -> str:
     output = asyncio.run(
         crypt4gh_recrypt_header(
             input_header, decryption_key, encryption_key, decryption_passphrase=PASSPHRASE))
-    return output.content
+    return base64.b64encode(output).decode('ascii')
 
 
 def test_recryption_of_a_usable_header_round_trips_the_session_key(
         tmp_path: Annotated[Path, pytest.fixture], keypairs: Annotated[Keypair,
                                                                        pytest.fixture]) -> None:
     session_key = os.urandom(32)
-    input_header = _input_header(tmp_path, keypairs, session_key)
+    input_header = _input_header(keypairs, session_key)
 
     content = _recrypt(keypairs, input_header, keypairs.compute_private, keypairs.recipient_public)
 
@@ -75,7 +73,7 @@ def test_recryption_with_an_unusable_decryption_key_reports_422(
                                                                        pytest.fixture]) -> None:
     # The decryption key path holds the *public* key, which cannot decrypt; the runner exits 1.
     session_key = os.urandom(32)
-    input_header = _input_header(tmp_path, keypairs, session_key)
+    input_header = _input_header(keypairs, session_key)
 
     with pytest.raises(HTTPException) as excinfo:
         _recrypt(keypairs, input_header, keypairs.compute_public, keypairs.recipient_public)
@@ -89,7 +87,7 @@ def test_recryption_with_an_unusable_encryption_key_propagates_the_command_error
                                                                        pytest.fixture]) -> None:
     # An unusable encryption key exits 2, which the service does not call a malformed header.
     session_key = os.urandom(32)
-    input_header = _input_header(tmp_path, keypairs, session_key)
+    input_header = _input_header(keypairs, session_key)
     bad_encryption = tmp_path / 'not-a-key.pub'
     bad_encryption.write_text('not a Crypt4GH public key')
 

@@ -8,7 +8,10 @@ from crypt4gh_recryptor_service.claim_registry import (canonical_public_key,
                                                        RegistryUnavailable)
 from crypt4gh_recryptor_service.compute_auth import IntrospectionClaims, require_compute_token
 from crypt4gh_recryptor_service.config import ComputeSettings, get_compute_settings
-from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh_recrypt_header
+from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair,
+                                              crypt4gh_recrypt_header,
+                                              decode_header_payload,
+                                              encode_header_payload)
 from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
                                                ComputeKeyInfoResponse,
                                                ComputeRecryptHeaderToJobKeyParams,
@@ -18,7 +21,6 @@ from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
 from crypt4gh_recryptor_service.storage import (ComputeKeypairFiles,
                                                 ComputeKeyPairIndexFile,
                                                 HashedStrFile,
-                                                header_file_from_payload,
                                                 timestamp_is_expired_or_near_expiry)
 from crypt4gh_recryptor_service.util import request_staging_dir
 from fastapi import APIRouter, Depends, HTTPException
@@ -109,19 +111,19 @@ async def recrypt_header_to_job_key(
     settings: Annotated[ComputeSettings, Depends(get_compute_settings)],
 ) -> ComputeRecryptHeaderToJobKeyResponse:
     compute_keypair = _lookup_compute_keypair_by_id_or_raise(settings, params.compute_keypair_id)
+    in_header = decode_header_payload(params.header)
     with request_staging_dir(settings.headers_dir) as directory:
-        in_header_file = header_file_from_payload(directory, params.header)
         job_public_key_file = HashedStrFile(directory, params.job_public_key, write_to_storage=True)
 
-        out_header_file = await crypt4gh_recrypt_header(
-            in_header_file,
+        out_header = await crypt4gh_recrypt_header(
+            in_header,
             compute_keypair.private_key_file.path,
             job_public_key_file.path,
             decryption_passphrase=settings.private_key_passphrase,
             verbose=settings.dev_mode)
 
     return ComputeRecryptHeaderToJobKeyResponse(  # type: ignore
-        header=out_header_file.content,  # type: ignore
+        header=encode_header_payload(out_header),  # type: ignore
         compute_public_key=compute_keypair.public_key_file.path.read_text(),  # type: ignore
         compute_keypair_id=compute_keypair.key_id,  # type: ignore
         compute_keypair_expiration_date=compute_keypair.expiration_date,  # type: ignore
@@ -135,17 +137,15 @@ async def recrypt_header_to_user_key(
 ) -> ComputeRecryptHeaderToUserKeyResponse:
     compute_keypair = _lookup_compute_keypair_by_id_or_raise(settings, params.compute_keypair_id)
     user_public_key_path = settings.user_keys_dir.joinpath(compute_keypair.user_hash)
-    with request_staging_dir(settings.headers_dir) as directory:
-        in_header_file = header_file_from_payload(directory, params.header)
-        out_header_file = await crypt4gh_recrypt_header(
-            in_header_file,
-            compute_keypair.private_key_file.path,
-            user_public_key_path,
-            decryption_passphrase=settings.private_key_passphrase,
-            verbose=settings.dev_mode)
+    out_header = await crypt4gh_recrypt_header(
+        decode_header_payload(params.header),
+        compute_keypair.private_key_file.path,
+        user_public_key_path,
+        decryption_passphrase=settings.private_key_passphrase,
+        verbose=settings.dev_mode)
 
     return ComputeRecryptHeaderToUserKeyResponse(
-        header=out_header_file.content,  # type: ignore
+        header=encode_header_payload(out_header),  # type: ignore
         compute_keypair_id=compute_keypair.key_id,  # type: ignore
         compute_keypair_expiration_date=compute_keypair.expiration_date,  # type: ignore
     )

@@ -1,6 +1,4 @@
 from abc import abstractmethod
-from base64 import b64decode, b64encode
-from binascii import Error as BinasciiError
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -13,7 +11,6 @@ from typing import Generic, Mapping, Optional, TypeVar
 from crypt4gh_recryptor_service.config import ComputeSettings, DEFAULT_COMPUTE_KEY_ID_PREFIX
 from crypt4gh_recryptor_service.util import ensure_dirs
 from crypt4gh_recryptor_service.validators import parse_iso_datetime, to_iso
-from fastapi import HTTPException
 
 T = TypeVar('T')
 
@@ -109,20 +106,6 @@ class HashedStrFile(HashedFile[str]):
     def content(self) -> str:
         assert self._content is not None
         return self._content.decode('utf8')
-
-
-class HeaderFile(HashedFile[str]):
-    @classmethod
-    def _to_bytes(cls, content: str) -> bytes:
-        try:
-            return b64decode(content)
-        except ValueError as e:
-            raise ValueError('Malformed or undecryptable crypt4gh_header') from e
-
-    @property
-    def content(self) -> str:
-        assert self._content is not None
-        return b64encode(self._content).decode('ascii')
 
 
 class ComputeKeyFile(HashedStrFile):
@@ -369,11 +352,3 @@ class ComputeKeyPairIndexFile(HashedFile[Mapping[str, str]]):
                 return ComputeKeypairFiles(key_id_dir)
 
         return None
-
-
-def header_file_from_payload(directory: Path, crypt4gh_header: str) -> HeaderFile:
-    try:
-        return HeaderFile(directory, crypt4gh_header, write_to_storage=True)
-    except (BinasciiError, ValueError) as e:
-        raise HTTPException(
-            status_code=422, detail='Malformed or undecryptable crypt4gh_header') from e

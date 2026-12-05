@@ -11,7 +11,6 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service import user
 from crypt4gh_recryptor_service.config import get_user_settings, UserSettings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
-from crypt4gh_recryptor_service.storage import HeaderFile
 from fastapi.testclient import TestClient
 import pytest
 
@@ -73,12 +72,11 @@ def test_user_recryption_cleans_request_files(
             compute_keypair_id='cnk:test',
             compute_keypair_expiration_date='2099-01-01T00:00:00+00:00')
 
-    async def recrypt(header: HeaderFile, private_key: Path, public_key: Path,
-                      **kwargs: object) -> SimpleNamespace:
-        path = header.path
-        assert path.is_file() and public_key.is_file()
-        staged.extend([path, public_key])
-        return SimpleNamespace(content=base64.b64encode(b'result').decode())
+    async def recrypt(header: bytes, private_key: Path, public_key: Path,
+                      **kwargs: object) -> bytes:
+        assert header == b'header' and public_key.is_file()
+        staged.append(public_key)
+        return b'result'
 
     monkeypatch.setattr(user, 'fetch_compute_key_info', key_info)
     monkeypatch.setattr(user, 'crypt4gh_recrypt_header', recrypt)
@@ -89,6 +87,6 @@ def test_user_recryption_cleans_request_files(
             })
         assert response.status_code == 200
         assert response.json()['crypt4gh_header'] == base64.b64encode(b'result').decode()
-        assert len(staged) == 2 and all(not path.exists() for path in staged)
+        assert len(staged) == 1 and not staged[0].exists()
     finally:
         user.app.dependency_overrides.pop(user.require_user_sign_in)

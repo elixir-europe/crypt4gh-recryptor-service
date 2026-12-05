@@ -2,10 +2,12 @@ from typing import Annotated
 
 from crypt4gh_recryptor_service.app import app, common_info, configure_user_cors
 from crypt4gh_recryptor_service.config import get_user_settings, UserSettings
-from crypt4gh_recryptor_service.crypt import crypt4gh_recrypt_header
+from crypt4gh_recryptor_service.crypt import (crypt4gh_recrypt_header,
+                                              decode_header_payload,
+                                              encode_header_payload)
 from crypt4gh_recryptor_service.exchange import fetch_compute_key_info
 from crypt4gh_recryptor_service.models import UserRecryptParams, UserRecryptResponse
-from crypt4gh_recryptor_service.storage import HashedStrFile, header_file_from_payload
+from crypt4gh_recryptor_service.storage import HashedStrFile
 from crypt4gh_recryptor_service.util import request_staging_dir
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -33,8 +35,8 @@ async def recrypt_header(
         request: Request,
         token: Annotated[str, Depends(require_user_sign_in)]) -> UserRecryptResponse:
 
+    in_header = decode_header_payload(params.header)
     with request_staging_dir(settings.headers_dir) as directory:
-        in_header_file = header_file_from_payload(directory, params.header)
         key_info = await fetch_compute_key_info(request, settings, token)
         compute_public_key_file = HashedStrFile(
             directory,
@@ -42,15 +44,15 @@ async def recrypt_header(
             write_to_storage=True,
         )
 
-        out_header_file = await crypt4gh_recrypt_header(
-            in_header_file,
+        out_header = await crypt4gh_recrypt_header(
+            in_header,
             settings.user_private_key_path,
             compute_public_key_file.path,
             decryption_passphrase=settings.private_key_passphrase,
             verbose=settings.dev_mode)
 
     return UserRecryptResponse(
-        header=out_header_file.content,  # type: ignore
+        header=encode_header_payload(out_header),  # type: ignore
         compute_keypair_id=key_info.compute_keypair_id,  # type: ignore
         compute_keypair_expiration_date=key_info.compute_keypair_expiration_date,  # type: ignore
     )
