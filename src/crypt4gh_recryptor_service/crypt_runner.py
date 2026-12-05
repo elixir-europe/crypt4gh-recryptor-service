@@ -82,8 +82,7 @@ def _recrypt(args: argparse.Namespace, payload: dict[str, Any]) -> bytes:
 
 
 def _generate_keypair_material(args: argparse.Namespace, payload: dict[str, Any]) -> bytes:
-    return json.dumps(generate_keypair_material(payload['passphrase'],
-                                                payload['comment'])).encode()
+    return json.dumps(generate_keypair_material(payload['passphrase'], payload['comment'])).encode()
 
 
 def _recrypt_with_key_material(args: argparse.Namespace, payload: dict[str, Any]) -> bytes:

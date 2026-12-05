@@ -6,7 +6,10 @@ import os
 from pathlib import Path
 import sys
 
-from crypt4gh_recryptor_service.crypt_runner import DECRYPTION_KEY_UNUSABLE, HEADER_UNREADABLE
+from crypt4gh_recryptor_service.compute_store import ComputeKeypair, KeypairMaterial
+from crypt4gh_recryptor_service.crypt_runner import (DECRYPTION_KEY_UNUSABLE,
+                                                     HEADER_UNREADABLE,
+                                                     KEYPAIR_MISMATCH)
 from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
 from crypt4gh_recryptor_service.passphrase import PASSPHRASE_VARIABLE
 from fastapi import HTTPException
@@ -125,6 +128,29 @@ async def crypt4gh_recrypt_header(
         raise _malformed_header() from None
 
 
+async def crypt4gh_recrypt_header_with_key_material(
+    header: bytes,
+    compute_keypair: ComputeKeypair,
+    encryption_public_key: str,
+    decryption_passphrase: str | None = None,
+) -> bytes:
+    """Recrypt with a compute keypair that reaches the runner only through its stdin pipe."""
+    try:
+        return await _run_crypt_runner(
+            'recrypt-with-key-material', [],
+            decryption_passphrase,
+            header=encode_header_payload(header),
+            private_key=compute_keypair.private_key,
+            public_key=compute_keypair.public_key,
+            encryption_key=encryption_public_key)
+    except CryptCommandError as e:
+        if e.exit_code in (DECRYPTION_KEY_UNUSABLE, KEYPAIR_MISMATCH):
+            raise RuntimeError('Stored compute keypair is unusable') from None
+        if e.exit_code != HEADER_UNREADABLE:
+            raise
+        raise _malformed_header() from None
+
+
 async def crypt4gh_generate_keypair(private_key_path: Path,
                                     public_key_path: Path,
                                     passphrase: str | None,
@@ -140,3 +166,14 @@ async def crypt4gh_generate_keypair(private_key_path: Path,
                                 comment,
                             ],
                             passphrase)
+
+
+async def crypt4gh_generate_keypair_material(passphrase: str, comment: str) -> KeypairMaterial:
+    """Generate a keypair that leaves the runner only through its stdout pipe."""
+    output = await _run_crypt_runner('generate-keypair-material', [], passphrase, comment=comment)
+    try:
+        generated = json.loads(output)
+        return KeypairMaterial(
+            public_key=generated['public_key'], private_key=generated['private_key'])
+    except (ValueError, KeyError, TypeError):
+        raise RuntimeError('Crypt4GH key generation returned invalid output') from None
