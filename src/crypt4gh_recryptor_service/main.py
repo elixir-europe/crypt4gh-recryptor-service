@@ -9,11 +9,12 @@ from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                ServerMode,
                                                setup_files,
                                                UserSettings)
-from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
 from crypt4gh_recryptor_service.legacy_secrets import LegacySecretError, reject_legacy_passphrases
-from crypt4gh_recryptor_service.passphrase import (Passphrase,
+from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
                                                    PassphraseSourceError,
                                                    require_configured_passphrase)
+from crypt4gh_recryptor_service.terminal import ControllingTerminal
+from crypt4gh_recryptor_service.user_keys import prepare_user_keys, UserKeys, UserKeyStartupError
 from crypt4gh_recryptor_service.util import run_in_subprocess
 from pydantic import ValidationError
 import typer
@@ -26,15 +27,21 @@ def _fail(message: str) -> NoReturn:
     raise typer.Exit(code=1)
 
 
-def _unattended_passphrase(server_mode: ServerMode, passphrase_file: str) -> Passphrase:
+def _compute_passphrase(passphrase_file: str) -> str:
     try:
         passphrase = require_configured_passphrase(passphrase_file)
     except PassphraseSourceError as error:
-        if server_mode == ServerMode.COMPUTE:
-            _fail(f'{error} Compute mode does not ask for the passphrase.')
-        _fail(str(error))
+        _fail(f'{error} Compute mode does not ask for the passphrase.')
     typer.echo(passphrase.report())
-    return passphrase
+    return passphrase.value
+
+
+def _user_keys(settings: UserSettings) -> UserKeys:
+    try:
+        configured = configured_passphrase(settings.private_key_passphrase_file)
+        return asyncio.run(prepare_user_keys(settings, configured, ControllingTerminal()))
+    except (PassphraseSourceError, UserKeyStartupError) as error:
+        _fail(str(error))
 
 
 def _serve_compute(settings: ComputeSettings, passphrase: str) -> None:
@@ -46,23 +53,7 @@ def _serve_compute(settings: ComputeSettings, passphrase: str) -> None:
     asyncio.run(compute_server.serve_until_either_stops(servers))
 
 
-def _serve_user(settings: UserSettings, passphrase: str) -> None:
-    keypair_paths = [settings.user_private_key_path, settings.user_public_key_path]
-    if all(not key_path.exists() for key_path in keypair_paths):
-        print('User key pair files do not exist. Generating new keypair...')
-
-        private_key, public_key = keypair_paths
-        asyncio.run(
-            crypt4gh_generate_keypair(
-                Path(private_key),
-                Path(public_key),
-                passphrase,
-                settings.private_key_comment,
-                verbose=settings.dev_mode))
-    for key_path in keypair_paths:
-        if not key_path.exists():
-            raise ValueError(f'User key file "{key_path}" is missing!')
-
+def _serve_user(settings: UserSettings, passphrase: str | None) -> None:
     from crypt4gh_recryptor_service import user_server
     try:
         service = user_server.create_service(settings, passphrase)
@@ -80,24 +71,29 @@ def _setup_and_run(server_mode: ServerMode) -> None:
         _fail(str(error))
     setup_files(server_mode)
     settings = get_settings(server_mode)
-    passphrase = _unattended_passphrase(server_mode, settings.private_key_passphrase_file)
+
+    # Passphrase and key checks come before TLS setup, so that they fail before mkcert runs.
+    if server_mode == ServerMode.COMPUTE:
+        passphrase = _compute_passphrase(settings.private_key_passphrase_file)
+        if settings.use_https:
+            setup_ssl_cert(settings)
+        _serve_compute(cast(ComputeSettings, settings), passphrase)
+        return
+
+    if server_mode == ServerMode.USER:
+        user_settings = cast(UserSettings, settings)
+        keys = _user_keys(user_settings)
+        if settings.use_https:
+            setup_ssl_cert(settings)
+        _serve_user(user_settings, keys.passphrase)
+        return
 
     if settings.use_https:
         setup_ssl_cert(settings)
-
-    if server_mode == ServerMode.COMPUTE:
-        _serve_compute(cast(ComputeSettings, settings), passphrase.value)
-        return
-
-    uvicorn_ssl_options = generate_uvicorn_ssl_cert_options(settings)
-
-    if server_mode == ServerMode.USER:
-        _serve_user(cast(UserSettings, settings), passphrase.value)
-        return
-
     run_in_subprocess(
         f'uvicorn --host {settings.host} --port {settings.port} '
-        f"{uvicorn_ssl_options}{'--reload ' if settings.dev_mode else '--workers 4 '}"
+        f"{generate_uvicorn_ssl_cert_options(settings)}"
+        f"{'--reload ' if settings.dev_mode else '--workers 4 '}"
         f'--app-dir {Path(__file__).parent} {server_mode.value}:app',
         verbose=settings.dev_mode)
 

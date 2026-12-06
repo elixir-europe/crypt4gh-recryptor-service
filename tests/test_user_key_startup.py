@@ -13,7 +13,6 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service.config import UserSettings
 from crypt4gh_recryptor_service.crypt import CryptCommandError
 from crypt4gh_recryptor_service.passphrase import configured_passphrase, Passphrase
-import crypt4gh_recryptor_service.user_keys as user_keys_module
 from crypt4gh_recryptor_service.user_keys import (CONSENT_PROMPT,
                                                   MAX_PASSPHRASE_ATTEMPTS,
                                                   NEW_PASSPHRASE_PROMPT,
@@ -21,6 +20,7 @@ from crypt4gh_recryptor_service.user_keys import (CONSENT_PROMPT,
                                                   REPEAT_PASSPHRASE_PROMPT,
                                                   UserKeys,
                                                   UserKeyStartupError)
+import crypt4gh_recryptor_service.user_keys as user_keys_module
 from nacl.public import PrivateKey
 import pytest
 
@@ -55,8 +55,7 @@ def settings() -> UserSettings:
 
 @pytest.fixture
 def from_environment(
-        monkeypatch: Annotated[pytest.MonkeyPatch,
-                               pytest.fixture]) -> Callable[[str], Passphrase]:
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> Callable[[str], Passphrase]:
     def configure(value: str) -> Passphrase:
         monkeypatch.setenv(PASSPHRASE_VARIABLE, value)
         passphrase = configured_passphrase('')
@@ -114,7 +113,8 @@ def _assert_no_secret(*texts: str) -> None:
 
 
 def test_encrypted_pair_unlocks_with_the_configured_source_without_a_prompt(
-        settings: UserSettings, from_environment: Callable[[str], Passphrase],
+        settings: UserSettings,
+        from_environment: Callable[[str], Passphrase],
         capsys: pytest.CaptureFixture[str]) -> None:
     _write_pair(settings, SECRET)
     terminal = ScriptedTerminal()
@@ -157,7 +157,8 @@ def test_prompt_allows_three_attempts_then_fails_without_a_secret(
 
 
 def test_wrong_configured_passphrase_fails_at_once_without_a_prompt(
-        settings: UserSettings, from_environment: Callable[[str], Passphrase],
+        settings: UserSettings,
+        from_environment: Callable[[str], Passphrase],
         capsys: pytest.CaptureFixture[str]) -> None:
     _write_pair(settings, SECRET)
     terminal = ScriptedTerminal()
@@ -216,7 +217,8 @@ def test_unencrypted_pair_starts_with_a_warning_and_no_prompt(
 
 
 def test_unencrypted_pair_reports_a_configured_source_as_not_needed_not_validated(
-        settings: UserSettings, from_environment: Callable[[str], Passphrase],
+        settings: UserSettings,
+        from_environment: Callable[[str], Passphrase],
         capsys: pytest.CaptureFixture[str]) -> None:
     _write_pair(settings, None)
 
@@ -233,9 +235,10 @@ def test_unencrypted_pair_reports_a_configured_source_as_not_needed_not_validate
 
 
 @pytest.mark.parametrize('passphrase', [SECRET, None], ids=['encrypted', 'unencrypted'])
-def test_mismatched_pair_fails_with_guidance_and_stays_unchanged(
-        settings: UserSettings, from_environment: Callable[[str], Passphrase],
-        passphrase: str | None) -> None:
+def test_mismatched_pair_fails_with_guidance_and_stays_unchanged(settings: UserSettings,
+                                                                 from_environment: Callable[
+                                                                     [str], Passphrase],
+                                                                 passphrase: str | None) -> None:
     write_crypt4gh_private_key(settings.user_private_key_path, PrivateKey.generate(), passphrase)
     write_crypt4gh_public_key(settings.user_public_key_path, PrivateKey.generate())
     before = _snapshot(settings)
@@ -251,8 +254,8 @@ def test_mismatched_pair_fails_with_guidance_and_stays_unchanged(
 def test_single_missing_file_fails_without_replacing_the_other(settings: UserSettings,
                                                                missing: str) -> None:
     _write_pair(settings, SECRET)
-    missing_path = (settings.user_private_key_path
-                    if missing == 'private' else settings.user_public_key_path)
+    missing_path = (
+        settings.user_private_key_path if missing == 'private' else settings.user_public_key_path)
     missing_path.unlink()
     before = _snapshot(settings)
 
@@ -289,9 +292,10 @@ def test_unusable_key_fails_with_guidance_and_stays_unchanged(settings: UserSett
 
 
 @pytest.mark.parametrize('configured', [True, False], ids=['configured-source', 'no-source'])
-def test_generation_without_a_terminal_fails_and_creates_no_file(
-        settings: UserSettings, from_environment: Callable[[str], Passphrase],
-        configured: bool) -> None:
+def test_generation_without_a_terminal_fails_and_creates_no_file(settings: UserSettings,
+                                                                 from_environment: Callable[
+                                                                     [str], Passphrase],
+                                                                 configured: bool) -> None:
     source = from_environment(SECRET) if configured else None
 
     message = _fail_to_prepare(settings, source, ScriptedTerminal(attached=False))
@@ -373,8 +377,7 @@ def test_explicit_unencrypted_choice_warns_and_creates_an_unencrypted_key(
     _assert_unencrypted(settings)
 
 
-def test_empty_entry_without_the_unencrypted_choice_creates_no_file(
-        settings: UserSettings) -> None:
+def test_empty_entry_without_the_unencrypted_choice_creates_no_file(settings: UserSettings) -> None:
     terminal = ScriptedTerminal(lines=['yes', 'no'], secrets=[''])
 
     _fail_to_prepare(settings, None, terminal)

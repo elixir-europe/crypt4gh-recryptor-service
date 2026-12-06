@@ -268,7 +268,8 @@ def test_command_with_yaml_passphrase_stops_before_rewriting_or_revealing_it(
     path = _write_yaml(tmp_path, mode, {'private_key_passphrase': SECRET})
     before = path.read_bytes()
 
-    exit_code, output = run_service_command(mode.value, tmp_path, {PASSPHRASE_VARIABLE: 'from-environment'})
+    exit_code, output = run_service_command(mode.value,
+                                            tmp_path, {PASSPHRASE_VARIABLE: 'from-environment'})
 
     assert exit_code != 0
     assert 'private_key_passphrase' in output

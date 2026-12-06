@@ -21,7 +21,6 @@ import os
 from pathlib import Path
 import secrets
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -32,6 +31,7 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service import user_server
 from crypt4gh_recryptor_service.config import ServerMode, UserSettings, VERSION
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
+from crypt4gh_recryptor_service.user_keys import CONSENT_PROMPT
 from cryptography.hazmat.primitives import serialization
 import httpx
 from nacl.public import PrivateKey
@@ -40,6 +40,7 @@ import pytest
 import yaml
 
 from crypt4gh_test_data import header_for, public_key_pem, session_keys
+from fenced_service import TerminalSession
 from local_services import (bound_to_process_streams,
                             captured_streams,
                             cors_preflight,
@@ -47,6 +48,7 @@ from local_services import (bound_to_process_streams,
                             HttpsTestServer,
                             RecordedLogs,
                             recording_logs,
+                            SERVICE_LAUNCHER,
                             serving_in_thread,
                             start_service_command,
                             stop_process_group,
@@ -618,7 +620,8 @@ def test_user_command_opens_one_sign_in_and_serves_recryption_after_it(
         stop_process_group(process)
 
 
-def test_user_command_generates_the_user_keypair_when_absent(
+@pytest.mark.parametrize('configured_passphrase', [USER_KEY_PASSPHRASE])
+def test_user_command_generates_the_user_keypair_after_consent(
         tmp_path: Annotated[Path, pytest.fixture],
         tls: Annotated[TlsMaterial, pytest.fixture],
         port: Annotated[int, pytest.fixture],
@@ -641,13 +644,20 @@ def test_user_command_generates_the_user_keypair_when_absent(
         environment_without_settings() | as_environment(user_settings_values) | {
             PASSPHRASE_VARIABLE: configured_passphrase, 'BROWSER': str(browser.command)
         })
-    process = start_service_command(tmp_path, 'user', environment, subprocess.DEVNULL)
+    # Generation needs consent at the controlling terminal.
+    session = TerminalSession('user',
+                              tmp_path,
+                              environment, [sys.executable, '-c', SERVICE_LAUNCHER])
+    process = session.process
     try:
+        session.expect(CONSENT_PROMPT)
+        session.send('yes')
         deadline = time.monotonic() + 20
         while not browser.urls and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.1)
-        assert browser.urls
+        assert browser.urls, session.output
         assert private_key.is_file() and public_key.is_file()
+        crypt4gh.keys.get_private_key(private_key, lambda: configured_passphrase)
         session_key = os.urandom(32)
 
         signed_in = _follow_redirect(
@@ -660,6 +670,7 @@ def test_user_command_generates_the_user_keypair_when_absent(
                                        mock_compute_key_info_endpoint.private_key) == [session_key]
     finally:
         stop_process_group(process)
+        session.close()
 
 
 def test_recryption_before_sign_in_is_refused_without_contacting_compute(

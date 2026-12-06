@@ -8,8 +8,7 @@ These checks read the files directly and never use, show or change a stored valu
 from pathlib import Path
 
 from crypt4gh_recryptor_service.config import ENV_FILE, ServerMode, yml_config_file_path
-from crypt4gh_recryptor_service.passphrase import (PASSPHRASE_VARIABLE,
-                                                   UNATTENDED_SOURCES_GUIDANCE)
+from crypt4gh_recryptor_service.passphrase import PASSPHRASE_VARIABLE, UNATTENDED_SOURCES_GUIDANCE
 from dotenv import dotenv_values
 import yaml
 

@@ -34,18 +34,21 @@ def service_environment(cwd: Path, extra: dict[str, str]) -> dict[str, str]:
     } | extra
 
 
-def run_service_command(mode: str, cwd: Path, extra: dict[str, str],
+def run_service_command(mode: str,
+                        cwd: Path,
+                        extra: dict[str, str],
                         stdin_text: str | None = None) -> tuple[int, str]:
     """Run the command in a new session, so it has no controlling terminal."""
-    result = subprocess.run(SERVICE_COMMAND + [mode],
-                            cwd=cwd,
-                            env=service_environment(cwd, extra),
-                            input=stdin_text,
-                            stdin=subprocess.DEVNULL if stdin_text is None else None,
-                            capture_output=True,
-                            text=True,
-                            timeout=60,
-                            start_new_session=True)
+    result = subprocess.run(
+        SERVICE_COMMAND + [mode],
+        cwd=cwd,
+        env=service_environment(cwd, extra),
+        input=stdin_text,
+        stdin=subprocess.DEVNULL if stdin_text is None else None,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        start_new_session=True)
     return result.returncode, result.stdout + result.stderr
 
 
@@ -55,17 +58,22 @@ def _take_controlling_terminal() -> None:
 
 class TerminalSession:
     """The command with a pseudo-terminal as its controlling terminal and standard streams."""
-    def __init__(self, mode: str, cwd: Path, extra: dict[str, str]) -> None:
+    def __init__(self,
+                 mode: str,
+                 cwd: Path,
+                 extra: dict[str, str],
+                 command: list[str] = SERVICE_COMMAND) -> None:
         self._primary, secondary = pty.openpty()
         self.output = ''
-        self.process = subprocess.Popen(SERVICE_COMMAND + [mode],
-                                        cwd=cwd,
-                                        env=service_environment(cwd, extra),
-                                        stdin=secondary,
-                                        stdout=secondary,
-                                        stderr=secondary,
-                                        start_new_session=True,
-                                        preexec_fn=_take_controlling_terminal)
+        self.process = subprocess.Popen(
+            command + [mode],
+            cwd=cwd,
+            env=service_environment(cwd, extra),
+            stdin=secondary,
+            stdout=secondary,
+            stderr=secondary,
+            start_new_session=True,
+            preexec_fn=_take_controlling_terminal)
         os.close(secondary)
 
     def _read(self, timeout: float) -> bool:
@@ -96,8 +104,7 @@ class TerminalSession:
         """
         deadline = time.monotonic() + timeout
         while self._read(0.2):
-            if self.process.poll() is not None and not select.select([self._primary], [], [],
-                                                                     0)[0]:
+            if self.process.poll() is not None and not select.select([self._primary], [], [], 0)[0]:
                 break
             if time.monotonic() > deadline:
                 raise AssertionError(f'the command waited for input:\n{self.output}')
