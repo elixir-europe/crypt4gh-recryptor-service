@@ -1,6 +1,6 @@
 # User-side secret storage design
 
-**Status:** Approved by the user on 2026-12-04. Revised on 2026-12-04 and 2026-12-05 to apply the user's decisions on review findings. The user approved the revisions on 2026-12-05. The user approved the [implementation plan](../plans/2026-12-05-user-key-storage.md) on 2026-12-05. During implementation on 2026-12-05, the user decided that an empty environment variable is a configured source and that the service removes the variable from its process environment after it reads it. The proposed validation design is based on source inspection; its behavior must be verified by the acceptance tests below.
+**Status:** Approved by the user on 2026-12-04. Revised on 2026-12-04 and 2026-12-05 to apply the user's decisions on review findings. The user approved the revisions on 2026-12-05. The user approved the [implementation plan](../plans/2026-12-05-user-key-storage.md) on 2026-12-05. During implementation on 2026-12-05, the user decided that an empty environment variable is a configured source and that the service removes the variable from its process environment after it reads it. On 2026-12-06, this branch was rebased onto `main` with the header-memory-only work. The proposed validation design is based on source inspection; its behavior must be verified by the acceptance tests below.
 
 ## Goal and scope
 
@@ -16,9 +16,9 @@ The service will not integrate with OS key stores or password managers. It will 
 
 - The Crypt4GH private key and its passphrase are secret. Public-key integrity matters even though a public key is not secret.
 - The TLS leaf private key is secret; the certificate is normally public. The first PR retains the existing file workflow, which leaves the leaf key unencrypted on disk. Document and verify its existing protections; stronger storage remains future work.
-- The user-side `compute_public_key_path` names a public key, not a compute private key. The inspected request flow stages a fetched compute public key for recryption; its integrity matters. Remove the unused `UserSettings.compute_public_key_path` property and stop creating the user-mode `compute_keys` directory. Preserve compute mode's `compute_keys` directory and do not automatically delete existing user directories or their contents. Coordinate temporary public-key staging with the separate header-memory-only work. This inspection did not establish that every possible user-side secret has been inventoried.
+- The user-side `compute_public_key_path` names a public key, not a compute private key. The inspected request flow stages a fetched compute public key for recryption; its integrity matters. Remove the unused `UserSettings.compute_public_key_path` property and stop creating the user-mode `compute_keys` directory. Preserve compute mode's `compute_keys` directory and do not automatically delete existing user directories or their contents. The header-memory-only work stages the fetched compute public key in a temporary per-request directory under `headers/`, not in `compute_keys`. This inspection did not establish that every possible user-side secret has been inventoried.
 - The inspected sign-in flow keeps its token, PKCE verifier and state in process memory. Check other components and logging before concluding that they are never persisted. The README notes that a fallback sign-in URL can appear in standard output and be retained if output is redirected.
-- A separate worktree is removing header files. Coordinate with that work instead of duplicating it; do not assume its changes are already present here.
+- The header-memory-only work is merged into `main` (`b721998`), and this branch is rebased onto it. The service no longer writes Crypt4GH headers to files. `headers/` holds only temporary per-request public-key files, which the service removes when the request ends. Files left by earlier versions are not removed automatically.
 
 ## TLS trust boundary
 

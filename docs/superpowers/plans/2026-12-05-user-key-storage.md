@@ -10,7 +10,7 @@
 
 **Spec:** [User-side secret storage design](../specs/2026-12-04-user-key-storage-design.md), revision `8324a37`.
 
-**Status:** The user approved this plan on 2026-12-05. It was revised the same day to apply review fixes; the revision is for user review.
+**Status:** The user approved this plan on 2026-12-05. It was revised the same day to apply review fixes; the revision is for user review. On 2026-12-06, after Task 3, this branch was rebased onto `main` with the header-memory-only work; the coordination table and Task 5 reflect it.
 
 ## Global constraints
 
@@ -27,7 +27,7 @@
 
 | Coordinate with | Item |
 |---|---|
-| `header-memory-only` worktree | Temporary staging of the fetched compute public key in user recryption. Do not duplicate header-file removal. Do not assume its changes are present. |
+| `header-memory-only` (merged into `main` at `b721998`; this branch was rebased onto it on 2026-12-06) | Headers pass through runner pipes and are not written to files. User recryption stages the fetched compute public key in a temporary per-request directory under `headers/`. Keep `crypt._run_crypt_runner(operation, arguments, passphrase, header)`, which its tests replace. |
 | `secure-storage-design` worktree (compute-side design) | The shared passphrase rules in compute mode, the removal of the compute prompt and the future check of an unattended compute passphrase against existing compute keys. Agree on which PR lands first. |
 | `crypt4gh-1-8-6` branch | Future work only. If that upgrade proceeds, rerun Task 1's tests against Crypt4GH 1.8.6. |
 
@@ -112,7 +112,7 @@ The selected passphrase reaches user recryption and compute key generation and r
 - [ ] Add a test that `setup_ssl_cert` leaves the leaf certificate and key at mode `0600` without changing the mkcert workflow. Use a substitute for the mkcert command and justify the substitute in the test header.
 - [ ] Update `README.md`: passphrase sources and their order, what a set but empty environment variable does (an unencrypted key loads, an encrypted key fails, generation fails), that the service removes the variable from its environment after it reads it, compute mode without a prompt, migration from YAML and `.env` (including keys created with the old default passphrase), the operator's duty to restrict access to the protected file, the unencrypted-key warning and the existing TLS leaf-key protections. Remove the advice to put the passphrase in `.env`.
 - [ ] Check the README links and commands.
-- [ ] Check the spec's inventory limits: confirm that existing tests show the sign-in token, PKCE verifier and state are not written to disk or logs. Look for other user-side secrets in the changed code paths. Report what was checked and what remains unverified.
+- [ ] Check the spec's inventory limits: confirm that existing tests show the sign-in token, PKCE verifier and state are not written to disk or logs. Look for other user-side secrets in the changed code paths. Include `headers/`: after the header-memory-only work it holds only temporary per-request public-key files. Report what was checked and what remains unverified.
 
 ## Final verification
 
