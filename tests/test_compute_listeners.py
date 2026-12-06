@@ -431,6 +431,29 @@ def test_openbao_failure_fails_closed_without_disclosure_or_local_state(
     assert _state_files(compute_listeners.state) == before
 
 
+def test_renewed_openbao_token_is_used_without_a_restart(
+        compute_listeners: Annotated[ComputeListeners, pytest.fixture],
+        token_file: Annotated[Path, pytest.fixture]) -> None:
+    key = PrivateKey.generate()
+    info = compute_listeners.request_compute_key(key).json()
+    compute_listeners.openbao.tokens = {'renewed-token'}
+    assert compute_listeners.request_compute_key(key).status_code == 503
+
+    token_file.write_text('renewed-token\n')
+    renewed = compute_listeners.request_compute_key(key)
+    with compute_listeners.pulsar_client() as client:
+        lookup = client.post(
+            f'{compute_listeners.pulsar_url}/recrypt_header_to_user_key',
+            json={
+                'crypt4gh_header': base64.b64encode(b'header').decode(),
+                'crypt4gh_compute_keypair_id': info['crypt4gh_compute_keypair_id']
+            })
+
+    assert renewed.status_code == 200
+    assert renewed.json()['crypt4gh_compute_keypair_id'] == info['crypt4gh_compute_keypair_id']
+    assert lookup.status_code == 422
+
+
 def test_failed_compute_generation_does_not_release_a_confirmed_claim(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:

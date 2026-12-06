@@ -98,6 +98,7 @@ class MockOpenBao(HttpsTestServer):
         self.kv = kv or InMemoryKv()
         self.sealed = False
         self.drop_next_write_response = False
+        self.tokens = {SERVICE_TOKEN}
         self.kv.records[KEYCLOAK_SECRET_PATH] = StoredRecord()
 
     def provision_keycloak_secret(self, data: dict[str, Any]) -> None:
@@ -143,7 +144,7 @@ class MockOpenBao(HttpsTestServer):
     def _refusal(self, headers: Message) -> tuple[int, bytes] | None:
         if self.sealed:
             return 503, json.dumps({'errors': ['Vault is sealed']}).encode()
-        if headers.get('X-Vault-Token') != SERVICE_TOKEN:
+        if headers.get('X-Vault-Token') not in self.tokens:
             return 403, json.dumps({'errors': ['permission denied']}).encode()
         return None
 
