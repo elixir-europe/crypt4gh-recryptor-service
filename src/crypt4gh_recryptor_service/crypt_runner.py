@@ -38,7 +38,9 @@ class OperationFailed(Exception):
 def _fails_with(exit_status: int) -> Iterator[None]:
     try:
         yield
-    except Exception:
+    # The library exits with status 2 when an OpenSSH key does not unlock. Catch the exit, so
+    # that the runner's status names the input that failed.
+    except (Exception, SystemExit):
         raise OperationFailed(exit_status) from None
 
 

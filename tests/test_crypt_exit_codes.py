@@ -23,6 +23,7 @@ from crypt4gh_test_data import (MALFORMED_HEADER_DETAIL,
                                 public_key_pem,
                                 readable_session_keys,
                                 sealed_header)
+from key_material import new_openssh_key, write_openssh_private_key
 
 PASSPHRASE = 'non-secret-compute-passphrase'
 
@@ -82,6 +83,22 @@ def test_recryption_with_an_unusable_decryption_key_reports_422(
 
     with pytest.raises(HTTPException) as excinfo:
         _recrypt(keypairs, input_header, keypairs.compute_public, keypairs.recipient_public)
+
+    assert excinfo.value.status_code == 422
+    assert excinfo.value.detail == MALFORMED_HEADER_DETAIL
+
+
+def test_recryption_with_an_openssh_decryption_key_that_does_not_unlock_reports_422(
+        tmp_path: Annotated[Path, pytest.fixture], keypairs: Annotated[Keypair,
+                                                                       pytest.fixture]) -> None:
+    # For an OpenSSH key, the library exits with status 2 when the passphrase does not unlock it.
+    # The runner must report this as an unusable decryption key, not as an encryption key error.
+    openssh_private = tmp_path / 'openssh.priv'
+    write_openssh_private_key(openssh_private, new_openssh_key(), 'a-different-passphrase')
+    input_header = _input_header(keypairs, os.urandom(32))
+
+    with pytest.raises(HTTPException) as excinfo:
+        _recrypt(keypairs, input_header, openssh_private, keypairs.recipient_public)
 
     assert excinfo.value.status_code == 422
     assert excinfo.value.detail == MALFORMED_HEADER_DETAIL
