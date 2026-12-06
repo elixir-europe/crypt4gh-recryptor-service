@@ -7,7 +7,6 @@ header.
 """
 
 import asyncio
-import base64
 import os
 from pathlib import Path
 from typing import Annotated, NamedTuple
@@ -20,7 +19,10 @@ from fastapi import HTTPException
 from nacl.public import PrivateKey
 import pytest
 
-from crypt4gh_test_data import header_for, public_key_pem, session_keys
+from crypt4gh_test_data import (MALFORMED_HEADER_DETAIL,
+                                public_key_pem,
+                                readable_session_keys,
+                                sealed_header)
 
 PASSPHRASE = 'non-secret-compute-passphrase'
 
@@ -47,15 +49,14 @@ def keypairs(tmp_path_factory: Annotated[pytest.TempPathFactory, pytest.fixture]
 
 def _input_header(keypairs: Keypair, session_key: bytes) -> bytes:
     compute_public = crypt4gh.keys.get_public_key(keypairs.compute_public)
-    return base64.b64decode(header_for(compute_public, session_key))
+    return sealed_header(compute_public, session_key)
 
 
 def _recrypt(keypairs: Keypair, input_header: bytes, decryption_key: Path,
-             encryption_key: Path) -> str:
-    output = asyncio.run(
+             encryption_key: Path) -> bytes:
+    return asyncio.run(
         crypt4gh_recrypt_header(
             input_header, decryption_key, encryption_key, decryption_passphrase=PASSPHRASE))
-    return base64.b64encode(output).decode('ascii')
 
 
 def test_recryption_of_a_usable_header_round_trips_the_session_key(
@@ -64,9 +65,12 @@ def test_recryption_of_a_usable_header_round_trips_the_session_key(
     session_key = os.urandom(32)
     input_header = _input_header(keypairs, session_key)
 
-    content = _recrypt(keypairs, input_header, keypairs.compute_private, keypairs.recipient_public)
+    output_header = _recrypt(keypairs,
+                             input_header,
+                             keypairs.compute_private,
+                             keypairs.recipient_public)
 
-    assert session_keys(content, keypairs.recipient_private) == [session_key]
+    assert readable_session_keys(output_header, keypairs.recipient_private) == [session_key]
 
 
 def test_recryption_with_an_unusable_decryption_key_reports_422(
@@ -80,7 +84,7 @@ def test_recryption_with_an_unusable_decryption_key_reports_422(
         _recrypt(keypairs, input_header, keypairs.compute_public, keypairs.recipient_public)
 
     assert excinfo.value.status_code == 422
-    assert excinfo.value.detail == 'Malformed or undecryptable crypt4gh_header'
+    assert excinfo.value.detail == MALFORMED_HEADER_DETAIL
 
 
 def test_recryption_of_a_malformed_header_reports_422(
@@ -93,7 +97,7 @@ def test_recryption_of_a_malformed_header_reports_422(
                  keypairs.recipient_public)
 
     assert excinfo.value.status_code == 422
-    assert excinfo.value.detail == 'Malformed or undecryptable crypt4gh_header'
+    assert excinfo.value.detail == MALFORMED_HEADER_DETAIL
 
 
 def test_recryption_with_an_unusable_encryption_key_propagates_the_command_error(

@@ -41,23 +41,17 @@ import httpx
 from nacl.public import PrivateKey
 import pytest
 
-from crypt4gh_test_data import header_for, public_key_from_pem, public_key_pem, session_keys
+from crypt4gh_test_data import (encode_header,
+                                MALFORMED_HEADER_DETAIL,
+                                public_key_from_pem,
+                                public_key_pem,
+                                readable_session_keys,
+                                sealed_header)
 
 PASSPHRASE = 'non-secret-header-memory-passphrase'
 SESSION_KEY = b'header-memory-only-session-key!!'
-MALFORMED_DETAIL = 'Malformed or undecryptable crypt4gh_header'
-
-
-def encode(header: bytes) -> str:
-    return base64.b64encode(header).decode('ascii')
-
-
-def sealed_header(recipient_public_key: bytes, session_key: bytes = SESSION_KEY) -> bytes:
-    return base64.b64decode(header_for(recipient_public_key, session_key))
-
-
 MALFORMED_HEADER = b'header-memory-only-malformed-marker'
-FOREIGN_HEADER = sealed_header(bytes(PrivateKey.generate().public_key))
+FOREIGN_HEADER = sealed_header(bytes(PrivateKey.generate().public_key), SESSION_KEY)
 
 
 @dataclass(frozen=True)
@@ -76,9 +70,9 @@ def recrypted_header_for(response: httpx.Response,
                          session_key: bytes = SESSION_KEY) -> bytes:
     """Assert that the recipient can read session_key from the response; return the header."""
     assert response.status_code == 200
-    header = response.json()['crypt4gh_header']
-    assert session_keys(header, recipient) == [session_key]
-    return base64.b64decode(header)
+    header = base64.b64decode(response.json()['crypt4gh_header'])
+    assert readable_session_keys(header, recipient) == [session_key]
+    return header
 
 
 def assert_key_metadata(response: httpx.Response, key: IssuedKey) -> None:
@@ -122,7 +116,7 @@ class ExposureMonitor:
         """Assert that no observed place holds any of the values in raw or base64 form."""
         assert self._children, 'the runner was never launched'
         self._assert_no_file_holds(values)
-        text_markers = [encode(value) for value in values]
+        text_markers = [encode_header(value) for value in values]
         text_markers += [value.decode('latin-1') for value in values]
         self._assert_no_child_holds(text_markers + [PASSPHRASE])
         self._assert_not_in(self._captured_output() + rendered_error, text_markers + [PASSPHRASE])
@@ -196,7 +190,7 @@ class ComputeService:
     @staticmethod
     def job_request(header: bytes, key: IssuedKey, job_key: PrivateKey) -> dict[str, str]:
         return {
-            'crypt4gh_header': encode(header),
+            'crypt4gh_header': encode_header(header),
             'crypt4gh_compute_keypair_id': key.keypair_id,
             'crypt4gh_job_public_key': public_key_pem(job_key),
         }
@@ -209,7 +203,8 @@ class ComputeService:
         return self.internal.post(
             '/recrypt_header_to_user_key',
             json={
-                'crypt4gh_header': encode(header), 'crypt4gh_compute_keypair_id': key.keypair_id
+                'crypt4gh_header': encode_header(header),
+                'crypt4gh_compute_keypair_id': key.keypair_id
             })
 
 
@@ -276,10 +271,10 @@ def user_service(
 def test_user_route_returns_header_for_compute_key_without_exposing_it(
         exposure: Annotated[ExposureMonitor, pytest.fixture],
         user_service: Annotated[UserService, pytest.fixture]) -> None:
-    input_header = sealed_header(user_service.user_public_key)
+    input_header = sealed_header(user_service.user_public_key, SESSION_KEY)
 
     response = user_service.client.post(
-        '/recrypt_header', json={'crypt4gh_header': encode(input_header)})
+        '/recrypt_header', json={'crypt4gh_header': encode_header(input_header)})
 
     output_header = recrypted_header_for(response, user_service.compute_key)
     assert_key_metadata(response, user_service.compute_key_info)
@@ -290,7 +285,7 @@ def test_job_route_returns_header_for_job_key_without_exposing_it(
         exposure: Annotated[ExposureMonitor, pytest.fixture],
         compute: Annotated[ComputeService, pytest.fixture]) -> None:
     key = compute.issue_key(PrivateKey.generate())
-    input_header = sealed_header(key.public_key)
+    input_header = sealed_header(key.public_key, SESSION_KEY)
     job_key = PrivateKey.generate()
 
     response = compute.recrypt_to_job(input_header, key, job_key)
@@ -306,7 +301,7 @@ def test_user_key_route_returns_header_for_user_key_without_exposing_it(
         compute: Annotated[ComputeService, pytest.fixture]) -> None:
     user_key = PrivateKey.generate()
     key = compute.issue_key(user_key)
-    input_header = sealed_header(key.public_key)
+    input_header = sealed_header(key.public_key, SESSION_KEY)
 
     response = compute.recrypt_to_user(input_header, key)
 
@@ -330,7 +325,7 @@ def test_unusable_header_reports_422_without_exposing_it(exposure: Annotated[Exp
     response = compute.recrypt_to_job(input_header, key, PrivateKey.generate())
 
     assert response.status_code == 422
-    assert response.json() == {'detail': MALFORMED_DETAIL}
+    assert response.json() == {'detail': MALFORMED_HEADER_DETAIL}
     exposure.assert_never_exposed(input_header, SESSION_KEY, rendered_error=response.text)
 
 

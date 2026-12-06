@@ -1,7 +1,6 @@
 """Check the real Crypt4GH subprocess boundary with non-secret markers."""
 
 import asyncio
-import base64
 import os
 from pathlib import Path
 import sys
@@ -14,7 +13,7 @@ from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh
 from nacl.public import PrivateKey
 import pytest
 
-from crypt4gh_test_data import header_for, public_key_pem, session_keys
+from crypt4gh_test_data import public_key_pem, readable_session_keys, sealed_header
 
 MARKER = 'non-secret-passphrase-marker'
 
@@ -80,7 +79,7 @@ def test_recryption_keeps_passphrase_private_and_produces_usable_header(
     recipient_path.write_text(public_key_pem(recipient))
     session_key = os.urandom(32)
     compute_public = crypt4gh.keys.get_public_key(public_path)
-    input_header = base64.b64decode(header_for(compute_public, session_key))
+    input_header = sealed_header(compute_public, session_key)
 
     output_header = asyncio.run(
         crypt4gh_recrypt_header(
@@ -88,7 +87,7 @@ def test_recryption_keeps_passphrase_private_and_produces_usable_header(
 
     captured = capsys.readouterr()
     _assert_private_exec(observed, captured.out + captured.err)
-    assert session_keys(base64.b64encode(output_header).decode(), recipient) == [session_key]
+    assert readable_session_keys(output_header, recipient) == [session_key]
     assert all(
         MARKER.encode() not in path.read_bytes() for path in tmp_path.rglob('*') if path.is_file())
 
@@ -103,8 +102,7 @@ def test_recryption_does_not_allocate_an_unreserved_output_path(
     recipient_path = tmp_path / 'recipient.pub'
     recipient_path.write_text(public_key_pem(recipient))
     session_key = os.urandom(32)
-    input_header = base64.b64decode(
-        header_for(crypt4gh.keys.get_public_key(public_path), session_key))
+    input_header = sealed_header(crypt4gh.keys.get_public_key(public_path), session_key)
 
     def reject_unreserved_path(*args: object, **kwargs: object) -> str:
         raise AssertionError('unreserved temporary output path')
@@ -113,7 +111,7 @@ def test_recryption_does_not_allocate_an_unreserved_output_path(
     output = asyncio.run(
         crypt4gh_recrypt_header(
             input_header, private_path, recipient_path, decryption_passphrase=MARKER))
-    assert session_keys(base64.b64encode(output).decode(), recipient) == [session_key]
+    assert readable_session_keys(output, recipient) == [session_key]
 
 
 def test_runner_failure_reports_status_without_child_output_or_passphrase(

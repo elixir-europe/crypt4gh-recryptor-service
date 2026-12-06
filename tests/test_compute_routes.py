@@ -1,5 +1,4 @@
 import asyncio
-import base64
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -8,7 +7,7 @@ import shutil
 import sys
 import traceback
 from types import SimpleNamespace
-from typing import Annotated, Any, Iterator, NamedTuple, NoReturn
+from typing import Annotated, Any, Awaitable, Callable, Iterator, NamedTuple, NoReturn
 
 import crypt4gh_recryptor_service.compute as compute_module
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
@@ -26,12 +25,14 @@ import httpx
 from nacl.public import PrivateKey
 import pytest
 
-from crypt4gh_test_data import public_key_pem
+from crypt4gh_test_data import encode_header, MALFORMED_HEADER_DETAIL, public_key_pem
 
 VALID_HEADER_BYTES = b'header-bytes'
 RECRYPTED_HEADER_BYTES = b'rewritten-header'
-VALID_HEADER = base64.b64encode(VALID_HEADER_BYTES).decode('ascii')
-RECRYPTED_HEADER = base64.b64encode(RECRYPTED_HEADER_BYTES).decode('ascii')
+VALID_HEADER = encode_header(VALID_HEADER_BYTES)
+RECRYPTED_HEADER = encode_header(RECRYPTED_HEADER_BYTES)
+
+RecryptionObserver = Callable[[bytes, Path, Path], Awaitable[None]]
 
 
 def _compute_key_index_path(settings: ComputeSettings, key_id: str) -> Path:
@@ -78,22 +79,23 @@ def fake_generate_keypair(monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixt
     monkeypatch.setattr(compute_module, 'crypt4gh_generate_keypair', _fake_generate_keypair)
 
 
-@pytest.fixture
-def fake_recrypt_header(monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
-    async def _fake_recrypt(
-        _in_header: bytes,
-        _decryption_key_path: Path,
-        _encryption_key_path: Path,
-        verbose: bool,
-        decryption_passphrase: str | None = None,
-    ) -> bytes:
-        if decryption_passphrase:
-            pass
-        if verbose:
-            pass
+def stub_recryption(monkeypatch: pytest.MonkeyPatch,
+                    observe: RecryptionObserver | None = None) -> None:
+    """Replace the recryption command; it calls observe, then returns RECRYPTED_HEADER_BYTES."""
+    async def recrypt(header: bytes,
+                      decryption_key_path: Path,
+                      encryption_key_path: Path,
+                      **_options: Any) -> bytes:
+        if observe is not None:
+            await observe(header, decryption_key_path, encryption_key_path)
         return RECRYPTED_HEADER_BYTES
 
-    monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', _fake_recrypt, raising=False)
+    monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', recrypt)
+
+
+@pytest.fixture
+def fake_recrypt_header(monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
+    stub_recryption(monkeypatch)
 
 
 class ComputeClients(NamedTuple):
@@ -186,17 +188,15 @@ def test_job_recryption_removes_request_files_but_keeps_compute_key_state(
     key_id = key_info['crypt4gh_compute_keypair_id']
     staged_paths: list[Path] = []
 
-    async def inspect_recryption(in_header: bytes,
-                                 decryption_key_path: Path,
-                                 encryption_key_path: Path,
-                                 **kwargs: Any) -> bytes:
+    async def inspect_staging(in_header: bytes,
+                              decryption_key_path: Path,
+                              encryption_key_path: Path) -> None:
         assert in_header == VALID_HEADER_BYTES
         assert encryption_key_path.is_file()
         assert decryption_key_path.is_file()
         staged_paths.append(encryption_key_path)
-        return RECRYPTED_HEADER_BYTES
 
-    monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', inspect_recryption)
+    stub_recryption(monkeypatch, inspect_staging)
     response = client.post(
         '/recrypt_header_to_job_key',
         json={
@@ -227,8 +227,7 @@ def test_overlapping_job_requests_have_independent_private_staging(
 
         async def hold_command(in_header: bytes,
                                decryption_key_path: Path,
-                               encryption_key_path: Path,
-                               **kwargs: Any) -> bytes:
+                               encryption_key_path: Path) -> None:
             index = len(directories)
             directory = encryption_key_path.parent
             assert directory.stat().st_mode & 0o777 == 0o700
@@ -238,9 +237,8 @@ def test_overlapping_job_requests_have_independent_private_staging(
                 started.set()
             await releases[index].wait()
             assert encryption_key_path.is_file()
-            return RECRYPTED_HEADER_BYTES
 
-        monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', hold_command)
+        stub_recryption(monkeypatch, hold_command)
         payload = {
             'crypt4gh_header': VALID_HEADER,
             'crypt4gh_compute_keypair_id': key_id,
@@ -281,16 +279,14 @@ def test_user_key_recryption_stages_no_request_files_and_keeps_key_state(
     staged_during_command: list[Path] = []
 
     # Control the command to inspect request staging while the command runs.
-    async def inspect_recryption(in_header: bytes,
-                                 decryption_key_path: Path,
-                                 encryption_key_path: Path,
-                                 **kwargs: Any) -> bytes:
+    async def inspect_staging(in_header: bytes,
+                              decryption_key_path: Path,
+                              encryption_key_path: Path) -> None:
         assert in_header == VALID_HEADER_BYTES
         assert decryption_key_path.is_file() and encryption_key_path.is_file()
         staged_during_command.extend(settings.headers_dir.rglob('*'))
-        return RECRYPTED_HEADER_BYTES
 
-    monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', inspect_recryption)
+    stub_recryption(monkeypatch, inspect_staging)
     response = client.post(
         '/recrypt_header_to_user_key',
         json={
@@ -315,17 +311,15 @@ def test_cleanup_failure_does_not_expose_sensitive_details(
     staged: list[Path] = []
     original_rmtree = shutil.rmtree
 
-    async def inspect_recryption(header: bytes, private: Path, public: Path,
-                                 **kwargs: Any) -> bytes:
+    async def record_staging(header: bytes, private: Path, public: Path) -> None:
         staged.append(public)
-        return RECRYPTED_HEADER_BYTES
 
     def fail_removal(path: Any, *args: Any, **kwargs: Any) -> None:
         if staged and Path(path) == staged[0].parent:
             raise OSError('sensitive-cleanup-marker')
         original_rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', inspect_recryption)
+    stub_recryption(monkeypatch, record_staging)
     try:
         with monkeypatch.context() as patch:
             patch.setattr(shutil, 'rmtree', fail_removal)
@@ -361,8 +355,7 @@ def test_failed_or_cancelled_job_recryption_cleans_only_its_files(
         staged: list[Path] = []
 
         # Control command failure and cancellation; the route owns real files.
-        async def failing_command(header: bytes, private: Path, public: Path,
-                                  **kwargs: Any) -> bytes:
+        async def failing_command(header: bytes, private: Path, public: Path) -> None:
             staged.append(public)
             assert public.is_file()
             started.set()
@@ -370,7 +363,7 @@ def test_failed_or_cancelled_job_recryption_cleans_only_its_files(
                 await asyncio.Event().wait()
             raise RuntimeError('command failed')
 
-        monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header', failing_command)
+        stub_recryption(monkeypatch, failing_command)
         transport = httpx.ASGITransport(app=client.internal.app)
         async with httpx.AsyncClient(transport=transport, base_url='http://test') as async_client:
             task = asyncio.create_task(
@@ -685,7 +678,7 @@ def test_crypt4gh_recrypt_header_maps_decode_failures_to_422(
             ))
 
     assert excinfo.value.status_code == 422
-    assert excinfo.value.detail == 'Malformed or undecryptable crypt4gh_header'
+    assert excinfo.value.detail == MALFORMED_HEADER_DETAIL
 
 
 def test_crypt4gh_recrypt_header_does_not_mask_unexpected_runtime_errors(
@@ -766,7 +759,7 @@ def test_recrypt_header_to_job_key_returns_422_for_malformed_header(
     )
 
     assert response.status_code == 422
-    assert response.json() == {'detail': 'Malformed or undecryptable crypt4gh_header'}
+    assert response.json() == {'detail': MALFORMED_HEADER_DETAIL}
 
 
 def test_recrypt_header_to_user_key_returns_expected_contract(
@@ -847,4 +840,4 @@ def test_recrypt_header_to_user_key_returns_422_for_malformed_header(
     )
 
     assert response.status_code == 422
-    assert response.json() == {'detail': 'Malformed or undecryptable crypt4gh_header'}
+    assert response.json() == {'detail': MALFORMED_HEADER_DETAIL}
