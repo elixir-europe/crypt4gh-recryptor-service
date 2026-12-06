@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-from crypt4gh_recryptor_service.crypt_runner import UNUSABLE_DECRYPTION_KEY, UNUSABLE_HEADER
+from crypt4gh_recryptor_service.crypt_runner import DECRYPTION_KEY_UNUSABLE, HEADER_UNREADABLE
 from fastapi import HTTPException
 
 MALFORMED_HEADER_DETAIL = 'Malformed or undecryptable crypt4gh_header'
@@ -18,11 +18,15 @@ class CryptCommandError(RuntimeError):
         super().__init__(f'Crypt4GH {operation} failed with exit status {exit_code}')
 
 
+def _malformed_header() -> HTTPException:
+    return HTTPException(status_code=422, detail=MALFORMED_HEADER_DETAIL)
+
+
 def decode_header_payload(crypt4gh_header: str) -> bytes:
     try:
         return b64decode(crypt4gh_header)
     except (BinasciiError, ValueError):
-        raise HTTPException(status_code=422, detail=MALFORMED_HEADER_DETAIL) from None
+        raise _malformed_header() from None
 
 
 def encode_header_payload(header: bytes) -> str:
@@ -32,8 +36,8 @@ def encode_header_payload(header: bytes) -> str:
 async def _run_crypt_runner(operation: str,
                             arguments: list[str],
                             passphrase: str | None,
-                            header: bytes | None = None) -> bytes:
-    """Run the operation; send the passphrase and header on stdin and return stdout."""
+                            **secrets: str) -> bytes:
+    """Run one operation; stdin carries the passphrase and other secrets; return stdout."""
     # Do not inherit a credential even when it came from a differently named
     # environment variable. Only the pipe carries it to the child.
     env = {
@@ -54,11 +58,9 @@ async def _run_crypt_runner(operation: str,
             env=env)
     except OSError:
         raise RuntimeError(f'Unable to start Crypt4GH {operation}') from None
-    payload = {'passphrase': passphrase}
-    if header is not None:
-        payload['header'] = encode_header_payload(header)
+    payload = json.dumps({'passphrase': passphrase, **secrets}).encode()
     try:
-        stdout, _stderr = await process.communicate(json.dumps(payload).encode())
+        stdout, _stderr = await process.communicate(payload)
     except asyncio.CancelledError:
         process.kill()
         await process.wait()
@@ -76,19 +78,20 @@ async def crypt4gh_recrypt_header(
     verbose: bool = False,
 ) -> bytes:
     try:
-        return await _run_crypt_runner('recrypt',
-                                       [
-                                           '--encryption-key',
-                                           str(encryption_key_path),
-                                           '--decryption-key',
-                                           str(decryption_key_path),
-                                       ],
-                                       decryption_passphrase,
-                                       header)
+        return await _run_crypt_runner(
+            'recrypt',
+            [
+                '--encryption-key',
+                str(encryption_key_path),
+                '--decryption-key',
+                str(decryption_key_path),
+            ],
+            decryption_passphrase,
+            header=encode_header_payload(header))
     except CryptCommandError as e:
-        if e.exit_code not in (UNUSABLE_DECRYPTION_KEY, UNUSABLE_HEADER):
+        if e.exit_code not in (DECRYPTION_KEY_UNUSABLE, HEADER_UNREADABLE):
             raise
-        raise HTTPException(status_code=422, detail=MALFORMED_HEADER_DETAIL) from None
+        raise _malformed_header() from None
 
 
 async def crypt4gh_generate_keypair(private_key_path: Path,

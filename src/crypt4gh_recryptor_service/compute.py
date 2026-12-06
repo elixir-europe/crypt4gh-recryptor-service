@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 from typing import Annotated
 
 from crypt4gh_recryptor_service.app import common_info
@@ -105,6 +106,20 @@ def _lookup_compute_keypair_by_id_or_raise(
     return keypair
 
 
+async def _recrypt(settings: ComputeSettings,
+                   compute_keypair: ComputeKeypairFiles,
+                   header: bytes,
+                   encryption_key_path: Path) -> str:
+    """Recrypt the header from the compute key to the encryption key; return it as base64."""
+    out_header = await crypt4gh_recrypt_header(
+        header,
+        compute_keypair.private_key_file.path,
+        encryption_key_path,
+        decryption_passphrase=settings.private_key_passphrase,
+        verbose=settings.dev_mode)
+    return encode_header_payload(out_header)
+
+
 @internal_router.post('/recrypt_header_to_job_key')
 async def recrypt_header_to_job_key(
     params: ComputeRecryptHeaderToJobKeyParams,
@@ -114,16 +129,10 @@ async def recrypt_header_to_job_key(
     in_header = decode_header_payload(params.header)
     with request_staging_dir(settings.headers_dir) as directory:
         job_public_key_file = HashedStrFile(directory, params.job_public_key, write_to_storage=True)
-
-        out_header = await crypt4gh_recrypt_header(
-            in_header,
-            compute_keypair.private_key_file.path,
-            job_public_key_file.path,
-            decryption_passphrase=settings.private_key_passphrase,
-            verbose=settings.dev_mode)
+        out_header = await _recrypt(settings, compute_keypair, in_header, job_public_key_file.path)
 
     return ComputeRecryptHeaderToJobKeyResponse(  # type: ignore
-        header=encode_header_payload(out_header),  # type: ignore
+        header=out_header,  # type: ignore
         compute_public_key=compute_keypair.public_key_file.path.read_text(),  # type: ignore
         compute_keypair_id=compute_keypair.key_id,  # type: ignore
         compute_keypair_expiration_date=compute_keypair.expiration_date,  # type: ignore
@@ -137,15 +146,13 @@ async def recrypt_header_to_user_key(
 ) -> ComputeRecryptHeaderToUserKeyResponse:
     compute_keypair = _lookup_compute_keypair_by_id_or_raise(settings, params.compute_keypair_id)
     user_public_key_path = settings.user_keys_dir.joinpath(compute_keypair.user_hash)
-    out_header = await crypt4gh_recrypt_header(
-        decode_header_payload(params.header),
-        compute_keypair.private_key_file.path,
-        user_public_key_path,
-        decryption_passphrase=settings.private_key_passphrase,
-        verbose=settings.dev_mode)
+    out_header = await _recrypt(settings,
+                                compute_keypair,
+                                decode_header_payload(params.header),
+                                user_public_key_path)
 
     return ComputeRecryptHeaderToUserKeyResponse(
-        header=encode_header_payload(out_header),  # type: ignore
+        header=out_header,  # type: ignore
         compute_keypair_id=compute_keypair.key_id,  # type: ignore
         compute_keypair_expiration_date=compute_keypair.expiration_date,  # type: ignore
     )

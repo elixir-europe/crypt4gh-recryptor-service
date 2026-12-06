@@ -6,45 +6,75 @@ stdout. Neither travels through files, arguments or the environment.
 
 import argparse
 import base64
+from collections.abc import Callable, Iterator
 import contextlib
 import io
 import json
 import sys
+from typing import Any
 
 import crypt4gh.header
 import crypt4gh.keys
 from crypt4gh_recryptor.operations import do_generate_keypair, do_recrypt_stream
 
-# The exit statuses of crypt4gh_recryptor.operations.do_recrypt_header.
-UNUSABLE_DECRYPTION_KEY = 1
-UNUSABLE_ENCRYPTION_KEY = 2
-UNUSABLE_HEADER = 3
+# The runner keeps the exit statuses of crypt4gh_recryptor.operations.do_recrypt_header, so
+# callers keep the same contract.
+DECRYPTION_KEY_UNUSABLE = 1
+ENCRYPTION_KEY_UNUSABLE = 2
+HEADER_UNREADABLE = 3
 
 
-class UnusableInput(Exception):
+class OperationFailed(Exception):
     def __init__(self, exit_status: int):
         super().__init__(exit_status)
         self.exit_status = exit_status
+
+
+@contextlib.contextmanager
+def _fails_with(exit_status: int) -> Iterator[None]:
+    try:
+        yield
+    except Exception:
+        raise OperationFailed(exit_status) from None
 
 
 def recrypt_header(header: bytes,
                    decryption_key_path: str,
                    encryption_key_path: str,
                    passphrase: str | None) -> bytes:
-    try:
+    with _fails_with(DECRYPTION_KEY_UNUSABLE):
         decryption_key = crypt4gh.keys.get_private_key(decryption_key_path, lambda: passphrase)
-    except Exception:
-        raise UnusableInput(UNUSABLE_DECRYPTION_KEY) from None
-    try:
+    with _fails_with(ENCRYPTION_KEY_UNUSABLE):
         encryption_key = crypt4gh.keys.get_public_key(encryption_key_path)
-    except Exception:
-        raise UnusableInput(UNUSABLE_ENCRYPTION_KEY) from None
-    try:
+    with _fails_with(HEADER_UNREADABLE):
         packets = do_recrypt_stream(
             io.BytesIO(header), [(0, decryption_key, None)], [(0, decryption_key, encryption_key)])
-        return crypt4gh.header.serialize(packets)
-    except Exception:
-        raise UnusableInput(UNUSABLE_HEADER) from None
+        recrypted = crypt4gh.header.serialize(packets)
+    return recrypted
+
+
+def _generate_keypair(args: argparse.Namespace, payload: dict[str, Any]) -> bytes:
+    exit_status = do_generate_keypair(args.private_key,
+                                      args.public_key,
+                                      payload['passphrase'],
+                                      args.comment)
+    if exit_status:
+        raise OperationFailed(exit_status)
+    return b''
+
+
+def _recrypt(args: argparse.Namespace, payload: dict[str, Any]) -> bytes:
+    return recrypt_header(
+        base64.b64decode(payload['header']),
+        args.decryption_key,
+        args.encryption_key,
+        payload['passphrase'])
+
+
+_OPERATIONS: dict[str, Callable[[argparse.Namespace, dict[str, Any]], bytes]] = {
+    'generate-keypair': _generate_keypair,
+    'recrypt': _recrypt,
+}
 
 
 def _parse_arguments() -> argparse.Namespace:
@@ -64,22 +94,13 @@ def main() -> int:
     args = _parse_arguments()
     payload = json.load(sys.stdin)
     result_pipe = sys.stdout.buffer
-    # Library messages go to stderr, so stdout carries only the recrypted header.
+    # Library messages go to stderr, so stdout carries only the operation's result.
     with contextlib.redirect_stdout(sys.stderr):
-        if args.operation == 'generate-keypair':
-            return do_generate_keypair(args.private_key,
-                                       args.public_key,
-                                       payload['passphrase'],
-                                       args.comment)
         try:
-            recrypted = recrypt_header(
-                base64.b64decode(payload['header']),
-                args.decryption_key,
-                args.encryption_key,
-                payload['passphrase'])
-        except UnusableInput as error:
-            return error.exit_status
-    result_pipe.write(recrypted)
+            result = _OPERATIONS[args.operation](args, payload)
+        except OperationFailed as failure:
+            return failure.exit_status
+    result_pipe.write(result)
     return 0
 
 
