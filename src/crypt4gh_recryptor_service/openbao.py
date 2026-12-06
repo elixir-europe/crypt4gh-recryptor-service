@@ -94,16 +94,18 @@ class OpenBaoKv:
 
     async def write(self, path: str, data: dict[str, Any], cas: int) -> int:
         """Write a new version if the latest version is cas (0: no record); return its version."""
+        url, headers = self._url('data', path), self._headers()
         try:
-            response = await self._request(
-                'POST', self._url('data', path), json={
+            response = await self._client.post(
+                url, headers=headers, json={
                     'options': {
                         'cas': cas
                     }, 'data': data
                 })
-        except OpenBaoUnavailable as error:
-            if isinstance(error.__cause__, httpx.ConnectError):
-                raise
+        except httpx.ConnectError as error:
+            # No connection was made, so OpenBao did not receive the write.
+            raise OpenBaoUnavailable from error
+        except httpx.HTTPError:
             raise OpenBaoUncertainWrite from None
         if response.status_code == 200:
             return self._written_version(response)
@@ -131,14 +133,14 @@ class OpenBaoKv:
             raise ValueError('Invalid OpenBao record path')
         return f'/v1/{self._config.mount}/{endpoint}/{self._config.path_prefix}/{path}'
 
-    async def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        headers = {'X-Vault-Token': self._token()}
+    async def _request(self, method: str, url: str) -> httpx.Response:
+        headers = self._headers()
         try:
-            return await self._client.request(method, url, headers=headers, **kwargs)
+            return await self._client.request(method, url, headers=headers)
         except httpx.HTTPError as error:
             raise OpenBaoUnavailable from error
 
-    def _token(self) -> str:
+    def _headers(self) -> dict[str, str]:
         # Read the file for every request, so that an agent can renew or replace the token.
         try:
             token = self._config.token_file.read_text().strip()
@@ -146,7 +148,7 @@ class OpenBaoKv:
             raise OpenBaoUnavailable from None
         if not token:
             raise OpenBaoUnavailable
-        return token
+        return {'X-Vault-Token': token}
 
     @staticmethod
     def _written_version(response: httpx.Response) -> int:
