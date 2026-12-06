@@ -524,15 +524,24 @@ def user_service(
         yield service
 
 
-@pytest.mark.parametrize(('configured', 'override', 'expected'), [
-    ({}, {}, 'https://localhost:61357/auth/callback'),
-    ({'keycloak_callback_url': ''}, {}, 'https://localhost:61357/auth/callback'),
-    ({'keycloak_callback_url': ''},
-     {'keycloak_callback_url': 'https://example.test:1234/auth/callback'},
-     'https://example.test:1234/auth/callback'),
-], ids=['omitted', 'legacy-empty', 'explicit-override'])
-def test_callback_url_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                    configured: dict[str, str], override: dict[str, str],
+DEFAULT_CALLBACK_URL = 'https://localhost:61357/auth/callback'
+EXPLICIT_CALLBACK_URL = 'https://example.test:1234/auth/callback'
+LEGACY_EMPTY_CALLBACK = {'keycloak_callback_url': ''}
+EXPLICIT_CALLBACK = {'keycloak_callback_url': EXPLICIT_CALLBACK_URL}
+CALLBACK_URL_CASES = [
+    ({}, {}, DEFAULT_CALLBACK_URL),
+    (LEGACY_EMPTY_CALLBACK, {}, DEFAULT_CALLBACK_URL),
+    (LEGACY_EMPTY_CALLBACK, EXPLICIT_CALLBACK, EXPLICIT_CALLBACK_URL),
+]
+
+
+@pytest.mark.parametrize(('configured', 'override', 'expected'),
+                         CALLBACK_URL_CASES,
+                         ids=['omitted', 'legacy-empty', 'explicit-override'])
+def test_callback_url_configuration(tmp_path: Path,
+                                    monkeypatch: pytest.MonkeyPatch,
+                                    configured: dict[str, str],
+                                    override: dict[str, str],
                                     expected: str) -> None:
     state = tmp_path / 'c4gh_recryptor_user'
     state.mkdir()
