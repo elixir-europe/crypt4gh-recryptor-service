@@ -343,6 +343,32 @@ def test_deleted_or_destroyed_record_fails_closed_and_is_not_recreated(
     assert _metadata(openbao, path)['current_version'] == before
 
 
+def test_known_limitation_complete_record_loss_allows_a_new_first_claim(
+        compute: Annotated[RunningCompute, pytest.fixture],
+        openbao: Annotated[OpenBaoServer, pytest.fixture]) -> None:
+    # The README tells operators to recover from this; see "Backup, restore and loss".
+    compute.keycloak.subjects['token-b'] = 'user-b'
+    user_key = PrivateKey.generate()
+    lost = request_compute_key(compute.tls, compute.public_url, user_key).json()
+    openbao.delete_metadata(f'claims/{_locator(user_key)}')
+
+    other = request_compute_key(
+        compute.tls, compute.public_url, user_key, headers={'Authorization': 'Bearer token-b'})
+    owner = request_compute_key(compute.tls, compute.public_url, user_key)
+    lookup = _pulsar_post(
+        compute,
+        'recrypt_header_to_user_key',
+        {
+            'crypt4gh_header': base64.b64encode(b'header').decode(),
+            'crypt4gh_compute_keypair_id': lost['crypt4gh_compute_keypair_id']
+        })
+
+    assert [other.status_code, owner.status_code, lookup.status_code] == [200, 409, 404]
+    assert other.json()['crypt4gh_compute_keypair_id'] != lost['crypt4gh_compute_keypair_id']
+    record = openbao.read_record(f'claims/{_locator(user_key)}')['data']
+    assert record['claimant'] == {'issuer': 'https://realm.test', 'subject': 'user-b'}
+
+
 def test_sealed_openbao_fails_closed_without_local_fallback(
         compute: Annotated[RunningCompute, pytest.fixture],
         openbao: Annotated[OpenBaoServer, pytest.fixture]) -> None:

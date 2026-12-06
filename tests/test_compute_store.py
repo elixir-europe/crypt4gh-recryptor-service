@@ -186,7 +186,10 @@ CORRUPTIONS = ('unsupported schema',
                'invalid pair public key',
                'naive expiration',
                'blank claimant',
-               'invalid pair id')
+               'invalid pair id',
+               'extra claimant field',
+               'non-canonical pair public key',
+               'damaged private key envelope')
 
 
 def _corruptions(user_key: str, record: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -262,6 +265,30 @@ def _corruptions(user_key: str, record: dict[str, Any]) -> dict[str, dict[str, A
                     '../x': pair
                 }, 'current_pair_id': '../x'
             },
+        'extra claimant field':
+            record | {
+                'claimant': record['claimant'] | {
+                    'email': 'user-a@example.test'
+                }
+            },
+        'non-canonical pair public key':
+            record | {
+                'pairs': {
+                    pair_id: pair | {
+                        'public_key': pair['public_key'].rstrip('\n')
+                    }
+                }
+            },
+        'damaged private key envelope':
+            record | {
+                'pairs': {
+                    pair_id:
+                        pair | {
+                            'private_key':
+                                pair['private_key'].replace('PRIVATE KEY-----', 'KEY-----', 1)
+                        }
+                }
+            },
     }
 
 
@@ -317,6 +344,26 @@ async def test_deleted_record_or_unavailable_store_fails_closed_without_a_new_cl
     with pytest.raises(ComputeStoreUnavailable):
         await store.issue(public_key_pem(PrivateKey.generate()), OWNER)
     assert kv.writes == writes
+
+
+@pytest.mark.anyio
+async def test_known_limitation_complete_record_loss_allows_a_new_first_claim(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    # The README tells operators to recover from this; see "Backup, restore and loss".
+    lost = await store.issue(user_key, OWNER)
+    del kv.records[_path(user_key)]
+    other = Claimant(OWNER.issuer, 'user-b')
+
+    reissued = await store.issue(user_key, other)
+
+    assert reissued.key_id != lost.key_id
+    assert (await store.resolve(reissued.key_id)).key_id == reissued.key_id
+    with pytest.raises(UnknownComputeKey):
+        await store.resolve(lost.key_id)
+    with pytest.raises(ClaimConflict):
+        await store.issue(user_key, OWNER)
 
 
 def _commit_before_next_write(kv: InMemoryKv, change: Any) -> None:

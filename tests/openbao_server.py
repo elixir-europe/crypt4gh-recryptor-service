@@ -234,6 +234,11 @@ class OpenBaoServer:
                     'versions': versions
                 }).raise_for_status()
 
+    def delete_metadata(self, path: str) -> None:
+        """Remove every version and the metadata of a record, as an operator could."""
+        with self.client() as client:
+            client.delete(f'/v1/{MOUNT}/metadata/{PATH_PREFIX}/{path}').raise_for_status()
+
     def _wait_until_listening(self, client: httpx.Client) -> None:
         deadline = time.monotonic() + STARTUP_TIMEOUT_SECS
         while time.monotonic() < deadline:
