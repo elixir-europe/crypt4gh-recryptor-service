@@ -43,8 +43,14 @@ def _user_keys(settings: UserSettings) -> UserKeys:
 
 
 def _serve_compute(settings: ComputeSettings, passphrase: str) -> None:
+    # TLS setup runs inside startup, after the OpenBao checks, so that they fail before mkcert
+    # runs.
+    def prepare_tls() -> None:
+        if settings.use_https:
+            setup_ssl_cert(settings)
+
     try:
-        asyncio.run(compute_server.serve(settings, passphrase))
+        asyncio.run(compute_server.serve(settings, passphrase, prepare_tls))
     except ValidationError as error:
         typer.echo(f'Invalid compute configuration: {error}', err=True)
         raise typer.Exit(code=1) from None
@@ -77,8 +83,6 @@ def _setup_and_run(server_mode: ServerMode) -> None:
     match server_mode:
         case ServerMode.COMPUTE:
             passphrase = _compute_passphrase(settings.private_key_passphrase_file)
-            if settings.use_https:
-                setup_ssl_cert(settings)
             _serve_compute(cast(ComputeSettings, settings), passphrase)
         case ServerMode.USER:
             user_settings = cast(UserSettings, settings)

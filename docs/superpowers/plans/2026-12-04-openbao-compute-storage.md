@@ -81,6 +81,8 @@ The user approved these steps on 2026-12-07. See the spec section "Revision afte
 - [x] **Write failing tests for the check record.** In the default suite: a first startup creates the record with CAS zero; a later startup with the same passphrase starts; a wrong passphrase, a mismatched key pair, a malformed record, a deleted version and an unavailable OpenBao stop startup without a secret in the output; a conflict or an uncertain write is resolved by a new read. In the real-OpenBao suite: the service policy permits the check record and nothing more; a restart with another passphrase stops.
 - [x] **Implement the check.** Add a runner operation that inspects key material from stdin and gives the result as an exit status. Check the record in compute startup before the listeners start. Add the record to the provisioned policy in tests and in the README.
 - [x] **Verify and document.** Run the default and real-OpenBao suites. Document the record, the policy change, the limits and passphrase change in the README.
+- [x] **Check OpenBao before TLS setup.** The user decided on 2026-12-07 that the OpenBao checks run before TLS setup, as `main`'s rule for passphrase checks requires. Compute startup sets up TLS only after it has read the client secret and checked the passphrase, and validates the listener settings after TLS setup.
+- [x] **Make the terminal tests reliable.** The user decided on 2026-12-07 to fix `main`'s `tests/test_controlling_terminal.py` in this branch: type each answer after its prompt, because `TCSAFLUSH` discards earlier input.
 
 ## User Check-in: Release Evidence
 

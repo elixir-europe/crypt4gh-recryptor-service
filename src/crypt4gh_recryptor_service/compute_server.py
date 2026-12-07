@@ -165,16 +165,23 @@ async def _keycloak_config(settings: ComputeSettings, kv: OpenBaoKv) -> Keycloak
     return KeycloakConfig.model_validate(values | {'keycloak_client_secret': client_secret})
 
 
-@asynccontextmanager
-async def compute_servers(settings: ComputeSettings,
-                          passphrase: str) -> AsyncIterator[list[uvicorn.Server]]:
-    """Connect to OpenBao, read the Keycloak client secret, check the passphrase, build servers.
+def _no_tls_setup() -> None:
+    pass
 
-    Raises ValidationError for invalid settings and ComputeStartupError when OpenBao cannot
-    supply the client secret or the passphrase does not unlock the passphrase check record. No
-    listener accepts requests before these checks succeed.
+
+@asynccontextmanager
+async def compute_servers(
+        settings: ComputeSettings,
+        passphrase: str,
+        prepare_tls: Callable[[], None] = _no_tls_setup) -> AsyncIterator[list[uvicorn.Server]]:
+    """Check OpenBao, then set up TLS and build both servers.
+
+    OpenBao must supply the Keycloak client secret, and the passphrase must unlock the passphrase
+    check record. Only then does prepare_tls run, so that mkcert does not run for a startup that
+    fails. The listener settings are validated after prepare_tls, because they name its
+    certificate files. Raises ValidationError for invalid settings and ComputeStartupError for a
+    failed check. No listener accepts requests before all checks succeed.
     """
-    config = ComputeListenersConfig.model_validate(settings)
     openbao = OpenBaoConfig.model_validate(settings)
     _reject_local_client_secret(settings)
     async with OpenBaoKv.connect(openbao) as kv:
@@ -183,6 +190,8 @@ async def compute_servers(settings: ComputeSettings,
             await check_compute_passphrase(kv, passphrase)
         except PassphraseCheckFailed as error:
             raise ComputeStartupError(str(error)) from None
+        prepare_tls()
+        config = ComputeListenersConfig.model_validate(settings)
         store = ComputeStore(kv,
                              _key_policy(settings),
                              partial(generate_compute_keypair, settings, passphrase))
@@ -192,8 +201,10 @@ async def compute_servers(settings: ComputeSettings,
         ]
 
 
-async def serve(settings: ComputeSettings, passphrase: str) -> None:
-    async with compute_servers(settings, passphrase) as servers:
+async def serve(settings: ComputeSettings,
+                passphrase: str,
+                prepare_tls: Callable[[], None] = _no_tls_setup) -> None:
+    async with compute_servers(settings, passphrase, prepare_tls) as servers:
         await serve_until_either_stops(servers)
 
 

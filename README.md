@@ -223,6 +223,10 @@ exploit is possible. Use a new keypair for new data; it cannot restore access to
 Compute mode keeps claims, compute keypairs and the Keycloak client secret in OpenBao. It does not
 create or read local key, claim or index files, and it never falls back to them.
 
+At startup, compute reads the Keycloak client secret from OpenBao and checks the passphrase (see
+[Passphrase check record](#passphrase-check-record)) before it sets up TLS. A startup that fails
+these checks does not run `mkcert`.
+
 Compute mode starts two HTTPS listeners: a public listener for `POST /get_compute_key_info`, protected
 by Keycloak access tokens, and an internal listener for the recryption routes, which accepts only one
 pinned Pulsar client certificate. It refuses to start, and names the invalid settings, unless these are

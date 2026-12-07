@@ -18,6 +18,7 @@ import subprocess
 import time
 from typing import Annotated, cast, Iterator, NamedTuple
 
+from crypt4gh_recryptor_service import compute_server
 from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
 from crypt4gh_recryptor_service.passphrase_check import check_compute_passphrase, CHECK_RECORD_PATH
 import httpx
@@ -41,6 +42,7 @@ from local_services import (bound_to_process_streams,
                             start_service_command,
                             stop_process_group,
                             tls_client)
+from fenced_service import run_service_command
 from openbao_double import MockOpenBao, MOUNT, PATH_PREFIX, SERVICE_TOKEN
 from service_settings import (as_environment,
                               environment_without_settings,
@@ -857,6 +859,53 @@ def test_first_startup_creates_the_passphrase_check_record(
 
     assert record['private_key'].startswith('-----BEGIN CRYPT4GH PRIVATE KEY-----')
     assert compute_listeners.request_compute_key().status_code == 200
+
+
+@pytest.mark.parametrize('failure', ['unreachable', 'wrong passphrase'])
+def test_openbao_failure_stops_compute_before_tls_setup(
+        tmp_path: Annotated[Path, pytest.fixture],
+        settings_env: Annotated[dict[str, str], pytest.fixture],
+        mock_openbao: Annotated[MockOpenBao, pytest.fixture],
+        failure: str) -> None:
+    # The real command, without settings files or certificates; mkcert fails if it runs.
+    if failure == 'unreachable':
+        mock_openbao.close()
+        expected = 'Unable to read the Keycloak client secret from OpenBao'
+    else:
+        asyncio.run(check_compute_passphrase(mock_openbao.kv, 'non-secret-earlier-passphrase'))
+        expected = 'does not unlock the passphrase check record'
+
+    exit_code, output = run_service_command('compute', tmp_path, settings_env)
+
+    assert exit_code == 1
+    assert expected in output
+    assert 'mkcert must not run' not in output
+    assert not list((tmp_path / 'c4gh_recryptor_compute' / 'certs').glob('*.pem'))
+
+
+def test_tls_setup_runs_after_the_openbao_checks_and_before_listener_validation(
+        compute_settings: Annotated[ComputeSettings, pytest.fixture],
+        mock_openbao: Annotated[MockOpenBao, pytest.fixture]) -> None:
+    events: list[str] = []
+    certificate = Path(compute_settings.certfile_path)
+    saved = certificate.read_bytes()
+    certificate.unlink()
+
+    def prepare_tls() -> None:
+        events.append('tls')
+        assert CHECK_RECORD_PATH in mock_openbao.kv.records
+        certificate.write_bytes(saved)
+
+    async def start() -> None:
+        async with compute_server.compute_servers(compute_settings, PASSPHRASE, prepare_tls):
+            events.append('servers')
+
+    asyncio.run(start())
+    mock_openbao.close()
+    with pytest.raises(compute_server.ComputeStartupError):
+        asyncio.run(start())
+
+    assert events == ['tls', 'servers']
 
 
 @pytest.mark.usefixtures('compute_state')
