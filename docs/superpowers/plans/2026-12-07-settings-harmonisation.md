@@ -14,7 +14,7 @@ written from the field definitions. Secrets come from one module. `/info` report
 
 ## Name table
 
-This table is for review. It is the complete list of names after the change. An environment name
+This is the complete list of names after the change. The user approved it on 2026-12-07. An environment name
 is the mode prefix followed by the field path in capital letters, with `_` between the section
 and the field: for example, `keycloak.client_id` in user mode is
 `C4GH_RECRYPTOR_USER_KEYCLOAK_CLIENT_ID`.
@@ -100,76 +100,79 @@ relative to the working directory; secret variables use the `SECRETS_` group.
 
 ## Slices
 
-Each slice is one or more commits. The tests listed are the primary deliverables.
+Each slice is one or more commits. The tests listed are the primary deliverables. The order makes
+each commit pass on its own: required fields, strict names and the removed settings take effect
+together, so the settings slice also contains the YAML writer, the new variable names and the
+removal of the earlier checks. The README changes in the last slice; until then it describes the
+earlier names.
 
-### 1. Settings models, sources and strict names
+### 1. `/info`
+
+Return `InfoResponse` with `name`, `version` and `mode`. After this slice, nothing reads
+`dev_mode`.
+
+Tests:
+
+- Each mode reports its `name`, `version` and `mode` (`user` or `compute`).
+
+### 2. Settings models, sources, strict names and the YAML file
 
 Replace `Settings`, `UserSettings` and `ComputeSettings` with the nested models, the YAML source,
 the bootstrap working directory and the strict name check. Move the component types and
-validators into the sections. Change all consumers and tests to the new names and sections in
-the same slice, because the old names stop working at once.
+validators into the sections. Rewrite `setup_files` so that it works on the YAML mapping, not on
+a settings object. Rename the passphrase variable to the per-mode `SECRETS_` names. Remove
+`legacy_secrets`, the other-spellings check in `passphrase.py`, `_reject_local_client_secret` and
+the client-secret special case in `setup_files`: strict names cover them. Change all consumers and
+tests to the new names and sections in the same slice, because the old names stop working at once.
 
 Tests:
 
 - The four naming rules hold for both modes (unit test over the models).
 - Nested environment names reach their fields in both modes.
 - Strict names: an undeclared key in YAML; an undeclared or wrongly spelled `C4GH_RECRYPTOR_*`
-  variable; an undeclared `.env` entry with or without the prefix; each stops the settings load
-  and names the key or variable, without its value. The other mode's names are accepted and have
-  no effect.
-- Representative earlier names stop startup with their name.
+  variable; an undeclared `.env` entry with or without the prefix; a secret variable in `.env`;
+  each stops the settings load and names the key or variable, without its value. The other
+  mode's names are accepted and have no effect.
+- Representative earlier names stop startup with their name, including the earlier passphrase
+  variable and `private_key_passphrase` in YAML.
 - A missing required setting and an invalid value are reported by field, together, before TLS
   setup, through the fenced service command.
 - The bootstrap variable moves the working directory, from the environment and from `.env`;
   `working_dir` in YAML is refused.
-- Relative paths in every path setting are resolved against the working directory, also when the
-  service starts from another current directory. Absolute paths are used as they are.
-- Existing component, listener, route and startup tests pass with sections instead of the
-  `*Config` models.
-
-### 2. YAML file from the field definitions
-
-Rewrite `setup_files` so that it works on the YAML mapping, not on a settings object.
-
-Tests:
-
-- Setup writes every field. Required fields without a default are `null`.
-- Setup keeps values already in the file, refuses undeclared keys, and never writes an
-  environment value, a `.env` value or a secret.
+- Relative paths in the path settings are resolved against the working directory, also when the
+  service starts from another current directory. Absolute paths are used as they are. (The user
+  key paths follow in slice 4.)
+- Setup writes every field, with `null` for required fields without a default. It keeps values
+  already in the file, refuses undeclared keys, and never writes an environment value, a `.env`
+  value or a secret. It creates the parent directories of the certificate paths with mode
+  `0700`.
 - A `null` required field fails at load with a per-field message.
+- Each mode reads only its own passphrase variable, and removes it after reading.
+- Existing component, listener, route, startup and passphrase source tests pass with sections
+  and the new names instead of the `*Config` models and the earlier names.
 
 ### 3. Secrets module
 
-Add the secrets module with environment, file, terminal and OpenBao sources and the fixed
-chains. Use the per-mode passphrase variables. Remove `legacy_secrets`, the other-spellings check,
-`_reject_local_client_secret` and the client-secret special case in `setup_files`; strict names
-cover them.
+Move the secret sources into one module with environment, file, terminal and OpenBao sources and
+the fixed chains. The behavior does not change in this slice: the tests from slice 2 protect it.
 
 Tests:
 
-- The existing passphrase source tests keep their behavior with the new variable names.
-- Each mode reads only its own passphrase variable, and removes it after reading.
-- A secret variable in `.env` or YAML stops startup without its value.
+- The passphrase source tests and the compute startup tests pass unchanged.
 - The Keycloak client secret still comes only from OpenBao.
+- The OpenBao token file is still read again for each request.
 
 ### 4. User key files
 
-Honour `keys.private_key_path` and `keys.public_key_path`.
+Honour `keys.private_key_path` and `keys.public_key_path`. Setup creates their parent directories
+with mode `0700`.
 
 Tests:
 
 - The settings change which files the service validates, generates and uses for recryption.
 - A relative path is relative to the working directory. An absolute path is used as it is.
 
-### 5. `/info`
-
-Return `InfoResponse` with `name`, `version` and `mode`.
-
-Tests:
-
-- Each mode reports its `name`, `version` and `mode` (`user` or `compute`).
-
-### 6. Documentation
+### 5. Documentation
 
 Update the README: one section with the complete name table for each mode, the YAML layout, the
 environment and `.env` rules, the working directory, and the secret sources. Remove the
@@ -189,14 +192,13 @@ the settings models.
 
 ## User Check-in
 
-Review the name table and the slice tests before implementation starts. Approval of this plan
-authorizes the implementation.
+Done: the user approved the design and this plan on 2026-12-07. That approval authorizes the
+implementation.
 
 ## Progress
 
-- [ ] 1. Settings models, sources and strict names
-- [ ] 2. YAML file from the field definitions
+- [ ] 1. `/info`
+- [ ] 2. Settings models, sources, strict names and the YAML file
 - [ ] 3. Secrets module
 - [ ] 4. User key files
-- [ ] 5. `/info`
-- [ ] 6. Documentation
+- [ ] 5. Documentation

@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This design is proposed for review. It changes how both service modes read, check and write their
+The user approved this design on 2026-12-07. It changes how both service modes read, check and write their
 configuration, and how they get secrets. Earlier deployments were proofs of concept, so this
 design keeps no compatibility with earlier setting names, file layouts or environment variables.
 Instead, the service refuses every name that it does not declare, so that an old configuration
@@ -97,8 +97,8 @@ The user made these decisions on 2026-12-07.
 | (b) One prefix per mode | `C4GH_RECRYPTOR_USER_*` and `C4GH_RECRYPTOR_COMPUTE_*`. | **Chosen.** Both modes can share a shell and a `.env` file. Each passphrase has its own variable. |
 
 The standard nested delimiter is `__`. A single `_` works with `env_nested_max_split=1`. This was
-verified with pydantic-settings 2.14.2: `C4GH_X_OPENBAO_TOKEN_FILE` becomes `openbao.token_file`,
-and a flat `PRIVATE_KEY_PASSPHRASE_FILE` still works. This needs four naming rules in each mode:
+verified with pydantic-settings 2.14.2, with earlier field names: `C4GH_X_OPENBAO_TOKEN_FILE`
+becomes `openbao.token_file`, and a flat `PRIVATE_KEY_PASSPHRASE_FILE` still works. This needs four naming rules in each mode:
 
 1. Only one nesting level: sections hold fields, not other sections.
 2. Section names have no underscore.
@@ -140,6 +140,7 @@ frozen). The settings class has its real types and required fields.
 | `host`, `port`, `client_certificate_path` | `pulsar` | host text; required port; required pinned client certificate file |
 | `address`, `ca_path`, `token_path`, `mount`, `path_prefix` | `openbao` | HTTPS URL without credentials; optional existing file; existing file; path segments (all required except `ca_path`) |
 | `id_prefix`, `lifetime_secs`, `min_remaining_secs` | `keys` | compute key ID prefix and lifetimes; defaults as today |
+| `cert_path`, `key_path` | `tls` | as in user mode |
 
 The user decided these on 2026-12-07:
 
@@ -149,7 +150,6 @@ The user decided these on 2026-12-07:
 - Every path setting is absolute, or relative to the working directory. Relative paths do not
   depend on the current directory. Setup creates the parent directories of the paths that the
   service writes itself (the user key files and the certificates) with mode `0700`.
-| `cert_path`, `key_path` | `tls` | as in user mode |
 
 The settings no longer contain `dev_mode`, `use_https`, `server_mode`, `keycloak_client_secret`,
 `ssl_certfile`, `ssl_keyfile`, `user_private_key`, `user_public_key`, `compute_host`,
@@ -214,7 +214,8 @@ field fails when the settings load, with a per-field message.
 Each mode has a bootstrap variable, `C4GH_RECRYPTOR_USER_WORKING_DIR` or
 `C4GH_RECRYPTOR_COMPUTE_WORKING_DIR`. It can be in the environment or in `.env`, which the service
 looks for in the current directory as today. The default stays `c4gh_recryptor_user` or
-`c4gh_recryptor_compute` in the current directory. A small bootstrap model reads it before the
+`c4gh_recryptor_compute` in the current directory. A relative value of the variable is relative
+to the current directory; this is the only setting value that is. A small bootstrap model reads it before the
 settings, because it decides where the YAML file is. It is not a YAML setting, so a
 `working_dir` key in YAML is refused.
 
@@ -282,7 +283,7 @@ startup behavior matters.
    it keeps values that are already in the file; it never writes an environment or `.env` value
    or a secret.
 5. **Environment names:** nested names such as `C4GH_RECRYPTOR_COMPUTE_OPENBAO_TOKEN_PATH` reach
-   their field. A test checks the three naming rules over both settings models.
+   their field. A test checks the four naming rules over both settings models.
 6. **Working directory:** the bootstrap variable moves the working directory, from the
    environment and from `.env`. `working_dir` in YAML is refused.
 7. **User key files:** the user key settings change which files the service validates, generates
@@ -301,9 +302,10 @@ neither is available.
 
 ## Open questions
 
-None at the time of writing. The plan must present the full name table for review.
+None. The [plan](../plans/2026-12-07-settings-harmonisation.md) has the full name table, which
+the user approved on 2026-12-07.
 
 ## User Check-in
 
-Review this design before planning starts. Approval of this design and of its plan authorizes
-the implementation.
+Done: the user approved this design and its plan on 2026-12-07. That approval authorizes the
+implementation.
