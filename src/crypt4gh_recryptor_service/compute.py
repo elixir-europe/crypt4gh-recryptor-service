@@ -112,10 +112,7 @@ async def _recrypt(issued: IssuedKey,
                    passphrase: str | None) -> str:
     """Recrypt the header from the compute key to the encryption key; return it as base64."""
     recrypted = await crypt4gh_recrypt_header_with_key_material(
-        decode_header_payload(header),
-        issued.keypair.material,
-        encryption_public_key,
-        decryption_passphrase=passphrase)
+        decode_header_payload(header), issued.keypair.material, encryption_public_key, passphrase)
     return encode_header_payload(recrypted)
 
 

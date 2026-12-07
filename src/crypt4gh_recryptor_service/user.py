@@ -7,8 +7,6 @@ from crypt4gh_recryptor_service.crypt import (crypt4gh_recrypt_header,
                                               encode_header_payload)
 from crypt4gh_recryptor_service.exchange import fetch_compute_key_info
 from crypt4gh_recryptor_service.models import InfoResponse, UserRecryptParams, UserRecryptResponse
-from crypt4gh_recryptor_service.storage import HashedStrFile
-from crypt4gh_recryptor_service.util import request_staging_dir
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 router = APIRouter()
@@ -42,19 +40,11 @@ async def recrypt_header(
 ) -> UserRecryptResponse:
 
     in_header = decode_header_payload(params.header)
-    with request_staging_dir(settings.headers_dir) as directory:
-        key_info = await fetch_compute_key_info(request, settings, token)
-        compute_public_key_file = HashedStrFile(
-            directory,
-            key_info.compute_public_key,
-            write_to_storage=True,
-        )
-
-        out_header = await crypt4gh_recrypt_header(
-            in_header,
-            settings.keys.private_key_path,
-            compute_public_key_file.path,
-            decryption_passphrase=passphrase)
+    key_info = await fetch_compute_key_info(request, settings, token)
+    out_header = await crypt4gh_recrypt_header(in_header,
+                                               settings.keys.private_key_path,
+                                               key_info.compute_public_key,
+                                               passphrase)
 
     return UserRecryptResponse(
         header=encode_header_payload(out_header),  # type: ignore

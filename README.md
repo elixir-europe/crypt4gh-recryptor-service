@@ -656,11 +656,12 @@ The service does not write Crypt4GH headers to files. This applies to the user-m
 `POST /recrypt_header` route and both compute recryption routes. A short-lived runner process
 receives the input header through a private pipe and returns the recrypted header through a pipe.
 Headers and the key passphrase are not put in process arguments, the environment, logs or error
-responses. The `headers/` directory in the working directory now holds only temporary per-request
-public-key files, which the service removes when the request ends.
+responses. The compute public key also reaches the runner through the pipe, so a request writes no
+file.
 
-Earlier versions wrote header files to `headers/`. The service does not remove files left by those
-versions. An operator can inspect and remove them manually.
+The service no longer uses the `headers/` directory in the working directory, and it no longer
+creates it. Earlier versions wrote header files and temporary public-key files there. The service
+does not remove an existing `headers/` directory. An operator can inspect it and remove it.
 
 This statement covers only files written by this service. It does not cover how the operating system
 handles process memory, swap or crash dumps, or how Galaxy, Pulsar or other clients store headers.

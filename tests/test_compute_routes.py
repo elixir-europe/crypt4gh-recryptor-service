@@ -73,7 +73,7 @@ class ComputeClients(NamedTuple):
 
 
 async def _generate_in_process() -> KeypairMaterial:
-    return KeypairMaterial(**generate_keypair_material(PASSPHRASE, 'test'))
+    return generate_keypair_material(PASSPHRASE, 'test')
 
 
 @pytest.fixture
@@ -120,9 +120,9 @@ def recryptions(client: Annotated['ComputeClients', pytest.fixture],
     async def record_recryption(header: bytes,
                                 compute_keypair: KeypairMaterial,
                                 encryption_public_key: str,
-                                decryption_passphrase: str | None = None) -> bytes:
+                                passphrase: str | None) -> bytes:
         assert _local_files(client.working_dir) == before
-        assert decryption_passphrase == PASSPHRASE
+        assert passphrase == PASSPHRASE
         calls.append((header, compute_keypair, encryption_public_key))
         return RECRYPTED_HEADER_BYTES
 

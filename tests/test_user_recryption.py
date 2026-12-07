@@ -1,14 +1,13 @@
-"""Check the user recryption route: sign-in, request files and the retained passphrase."""
+"""Check the user recryption route: sign-in, no request files and the retained passphrase."""
 
 import asyncio
-import base64
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Annotated, Iterator
+from typing import Annotated, Any, Iterator
 
 import crypt4gh.keys
-from crypt4gh_recryptor_service import user
+from crypt4gh_recryptor_service import crypt, user
 from crypt4gh_recryptor_service.config import ServerMode, UserSettings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
 from crypt4gh_recryptor_service.secret_sources import configured_passphrase, passphrase_variable
@@ -32,8 +31,7 @@ def settings(tmp_path: Annotated[Path, pytest.fixture],
              monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> UserSettings:
     monkeypatch.setenv(passphrase_variable(ServerMode.USER), CONFIGURED_PASSPHRASE)
     settings = user_settings(tmp_path)
-    for directory in (settings.keys.private_key_path.parent, settings.headers_dir):
-        directory.mkdir(parents=True)
+    settings.keys.private_key_path.parent.mkdir(parents=True)
     return settings
 
 
@@ -68,36 +66,42 @@ def test_recryption_before_sign_in_is_rejected(
     assert response.status_code == 401
 
 
-def test_user_recryption_cleans_request_files(
-        app: Annotated[FastAPI, pytest.fixture],
-        client: Annotated[TestClient, pytest.fixture],
+def _files(directory: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in directory.rglob('*') if path.is_file()}
+
+
+def test_user_recryption_writes_no_file_and_needs_no_headers_directory(
+        settings: Annotated[UserSettings, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
-    # Control the remote key lookup and command; staging and route remain real.
-    app.dependency_overrides[user.require_user_sign_in] = lambda: 'test-token'
-    staged: list[Path] = []
+    user_key, compute_key = PrivateKey.generate(), PrivateKey.generate()
+    write_crypt4gh_private_key(settings.keys.private_key_path, user_key, CONFIGURED_PASSPHRASE)
+    write_crypt4gh_public_key(settings.keys.public_key_path, user_key)
+    before = _files(settings.working_dir)
+    during: list[dict[Path, bytes]] = []
+    run_runner = crypt._run_runner_process
+
+    async def observed_runner(*args: Any, **kwargs: Any) -> tuple[int, bytes]:
+        during.append(_files(settings.working_dir))
+        return await run_runner(*args, **kwargs)
 
     async def key_info(*args: object) -> SimpleNamespace:
         return SimpleNamespace(
-            compute_public_key='test-public-key',
+            compute_public_key=public_key_pem(compute_key),
             compute_keypair_id='cnk:test',
             compute_keypair_expiration_date='2099-01-01T00:00:00+00:00')
 
-    async def recrypt(header: bytes, private_key: Path, public_key: Path,
-                      **kwargs: object) -> bytes:
-        assert header == b'header' and public_key.is_file()
-        staged.append(public_key)
-        return b'result'
-
+    monkeypatch.setattr(crypt, '_run_runner_process', observed_runner)
     monkeypatch.setattr(user, 'fetch_compute_key_info', key_info)
-    monkeypatch.setattr(user, 'crypt4gh_recrypt_header', recrypt)
-    response = client.post(
-        '/recrypt_header', json={
-            'crypt4gh_header': base64.b64encode(b'header').decode(),
-        })
+    app = _app(settings, CONFIGURED_PASSPHRASE)
+    app.dependency_overrides[user.require_user_sign_in] = lambda: 'test-token'
+    with TestClient(app) as client:
+        response = client.post(
+            '/recrypt_header',
+            json={'crypt4gh_header': header_for(bytes(user_key.public_key), os.urandom(32))})
 
     assert response.status_code == 200
-    assert response.json()['crypt4gh_header'] == base64.b64encode(b'result').decode()
-    assert len(staged) == 1 and not staged[0].exists()
+    assert during == [before] and _files(settings.working_dir) == before
+    assert not (settings.working_dir / 'headers').exists()
 
 
 def test_recryption_after_validated_startup_uses_the_retained_passphrase(

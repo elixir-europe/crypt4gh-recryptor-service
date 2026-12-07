@@ -122,14 +122,13 @@ def test_record_in_the_stored_format_of_schema_version_1_is_accepted(
         kv: Annotated[InMemoryKv, pytest.fixture]) -> None:
     # The literal stored JSON, as earlier versions of the service wrote it.
     material = generate_keypair_material(PASSPHRASE, 'check')
-    kv.commit(
-        CHECK_RECORD_PATH,
-        {
-            'schema_version': 1,
-            'public_key': material['public_key'],
-            'private_key': material['private_key'],
-        },
-        0)
+    kv.commit(CHECK_RECORD_PATH,
+              {
+                  'schema_version': 1,
+                  'public_key': material.public_key,
+                  'private_key': material.private_key,
+              },
+              0)
 
     _check(kv)
 

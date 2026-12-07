@@ -57,7 +57,7 @@ def test_key_generation_keeps_passphrase_out_of_process_and_diagnostics(
     private_path = tmp_path / 'compute.priv'
     public_path = tmp_path / 'compute.pub'
 
-    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test', verbose=True))
+    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test'))
 
     captured = capsys.readouterr()
     _assert_private_exec(observed, captured.out + captured.err)
@@ -76,7 +76,7 @@ def test_key_generation_does_not_apply_an_inherited_crypt4gh_logging_configurati
     private_path = tmp_path / 'compute.priv'
     public_path = tmp_path / 'compute.pub'
 
-    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test', verbose=True))
+    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test'))
 
     private_hex = crypt4gh.keys.get_private_key(private_path, lambda: MARKER).hex()
     captured = capfd.readouterr()
@@ -104,8 +104,7 @@ def test_recryption_keeps_passphrase_private_and_produces_usable_header(
     input_header = sealed_header(compute_public, session_key)
 
     output_header = asyncio.run(
-        crypt4gh_recrypt_header(
-            input_header, private_path, recipient_path, decryption_passphrase=MARKER, verbose=True))
+        crypt4gh_recrypt_header(input_header, private_path, recipient_path.read_text(), MARKER))
 
     captured = capsys.readouterr()
     _assert_private_exec(observed, captured.out + captured.err)
@@ -131,8 +130,7 @@ def test_recryption_does_not_allocate_an_unreserved_output_path(
 
     monkeypatch.setattr(tempfile, 'mktemp', reject_unreserved_path)
     output = asyncio.run(
-        crypt4gh_recrypt_header(
-            input_header, private_path, recipient_path, decryption_passphrase=MARKER))
+        crypt4gh_recrypt_header(input_header, private_path, recipient_path.read_text(), MARKER))
     assert readable_session_keys(output, recipient) == [session_key]
 
 
@@ -170,8 +168,7 @@ def test_runner_failure_reports_status_without_child_output_or_passphrase(
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', failing_child)
     with pytest.raises(RuntimeError) as excinfo:
         asyncio.run(
-            crypt4gh_generate_keypair(
-                tmp_path / 'key.priv', tmp_path / 'key.pub', MARKER, 'test', verbose=True))
+            crypt4gh_generate_keypair(tmp_path / 'key.priv', tmp_path / 'key.pub', MARKER, 'test'))
 
     captured = capsys.readouterr()
     rendered = ''.join(traceback.format_exception(excinfo.value)) + captured.out + captured.err

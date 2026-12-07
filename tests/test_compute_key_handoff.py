@@ -90,7 +90,7 @@ def test_recryption_writes_no_file_and_keeps_keys_out_of_arguments(
 
     out_header = asyncio.run(
         crypt4gh_recrypt_header_with_key_material(
-            header, _keypair(generated), public_key_pem(job_key), decryption_passphrase=MARKER))
+            header, _keypair(generated), public_key_pem(job_key), passphrase=MARKER))
 
     assert readable_session_keys(out_header, job_key) == [session_key]
     assert _files(tmp_path) == set()
@@ -112,7 +112,7 @@ def test_header_for_another_pair_is_a_recryption_error(
                 in_header,
                 _keypair(generated),
                 public_key_pem(PrivateKey.generate()),
-                decryption_passphrase=MARKER))
+                passphrase=MARKER))
 
     assert error.value.status_code == 422
 
@@ -132,10 +132,7 @@ def test_unusable_stored_keypair_fails_closed_as_server_error(generated: Annotat
     with pytest.raises(RuntimeError) as error:
         asyncio.run(
             crypt4gh_recrypt_header_with_key_material(
-                in_header,
-                keypair,
-                public_key_pem(PrivateKey.generate()),
-                decryption_passphrase=passphrase))
+                in_header, keypair, public_key_pem(PrivateKey.generate()), passphrase=passphrase))
 
     assert not isinstance(error.value, HTTPException)
     assert generated.private_key not in str(error.value)
@@ -148,6 +145,6 @@ def test_unusable_job_key_is_a_command_error_not_a_header_error(
     with pytest.raises(CryptCommandError) as error:
         asyncio.run(
             crypt4gh_recrypt_header_with_key_material(
-                in_header, _keypair(generated), 'not a public key', decryption_passphrase=MARKER))
+                in_header, _keypair(generated), 'not a public key', passphrase=MARKER))
 
     assert error.value.exit_code == 2

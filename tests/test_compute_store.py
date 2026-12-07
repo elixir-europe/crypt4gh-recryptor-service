@@ -54,7 +54,7 @@ class Generator:
         self.calls += 1
         if self.failure is not None:
             raise self.failure
-        return KeypairMaterial(**generate_keypair_material('test-passphrase', 'test'))
+        return generate_keypair_material('test-passphrase', 'test')
 
 
 @pytest.fixture

@@ -109,7 +109,6 @@ def test_recryption_uses_the_configured_private_key(settings: Annotated[UserSett
                                                                         pytest.fixture],
                                                     monkeypatch: MonkeyPatch) -> None:
     user_key, compute_key = _write_pair(settings), PrivateKey.generate()
-    settings.headers_dir.mkdir()
     session_key = os.urandom(32)
 
     async def key_info(*args: object) -> SimpleNamespace:

@@ -6,7 +6,6 @@ from typing import Annotated, AsyncIterator
 from urllib.parse import quote_plus
 
 from crypt4gh_recryptor_service.config import ComputeKeycloakSettings
-from crypt4gh_recryptor_service.util import str_as_list
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import httpx
@@ -19,6 +18,11 @@ from pydantic import (BaseModel,
                       ValidationError)
 
 INTROSPECTION_TIMEOUT_SECS = 5
+
+
+def str_as_list(value: object) -> object:
+    """Wrap a single string in a list; return other values unchanged."""
+    return [value] if isinstance(value, str) else value
 
 
 class IntrospectionClaims(BaseModel):

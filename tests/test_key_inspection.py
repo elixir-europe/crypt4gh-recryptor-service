@@ -11,9 +11,11 @@ import sys
 from typing import Annotated, Any, Callable, NamedTuple
 
 import crypt4gh.keys
-from crypt4gh_recryptor_service.crypt import (crypt4gh_inspect_keypair,
+from crypt4gh_recryptor_service.crypt import (crypt4gh_inspect_key_material,
+                                              crypt4gh_inspect_keypair,
                                               CryptCommandError,
                                               KeypairStatus)
+from crypt4gh_recryptor_service.key_text import KeypairMaterial
 from nacl.public import PrivateKey
 import pytest
 
@@ -225,6 +227,24 @@ def test_unexpected_runner_exit_is_a_command_error(
     with pytest.raises(CryptCommandError) as excinfo:
         _inspect(files, PASSPHRASE)
     assert PASSPHRASE not in str(excinfo.value)
+
+
+def test_unexpected_runner_exit_for_key_material_is_a_command_error(
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
+    original = asyncio.create_subprocess_exec
+
+    # A real child is controlled only to force an exit status the runner never uses.
+    async def crashing_child(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        return await original(sys.executable, '-c', 'import sys; sys.exit(1)', **kwargs)
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', crashing_child)
+    files = _crypt4gh_pair(tmp_path, PASSPHRASE)
+    material = KeypairMaterial(
+        public_key=files.public.read_text(), private_key=files.private.read_text())
+    with pytest.raises(CryptCommandError) as excinfo:
+        asyncio.run(crypt4gh_inspect_key_material(material, PASSPHRASE))
+    assert excinfo.value.exit_code == 1 and PASSPHRASE not in str(excinfo.value)
 
 
 # Secrecy: the locked library logs private key material at debug level, and its key

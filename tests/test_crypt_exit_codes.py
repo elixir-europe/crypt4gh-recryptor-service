@@ -62,8 +62,10 @@ def _input_header(keypairs: Keypair, session_key: bytes) -> bytes:
 def _recrypt(keypairs: Keypair, input_header: bytes, decryption_key: Path,
              encryption_key: Path) -> bytes:
     return asyncio.run(
-        crypt4gh_recrypt_header(
-            input_header, decryption_key, encryption_key, decryption_passphrase=PASSPHRASE))
+        crypt4gh_recrypt_header(input_header,
+                                decryption_key,
+                                encryption_key.read_text(),
+                                PASSPHRASE))
 
 
 def test_recryption_of_a_usable_header_round_trips_the_session_key(
@@ -142,10 +144,10 @@ def _operations(tmp_path: Path) -> dict[str, Callable[[], Coroutine[Any, Any, An
     keypair = KeypairMaterial(public_key='public key', private_key='private key')
     return {
         'recrypt':
-            lambda: crypt4gh_recrypt_header(b'header', tmp_path / 'a', tmp_path / 'b'),
+            lambda: crypt4gh_recrypt_header(b'header', tmp_path / 'a', 'public key', PASSPHRASE),
         'recrypt with key material':
             lambda: crypt4gh_recrypt_header_with_key_material(
-                b'header', keypair, 'public key', decryption_passphrase=PASSPHRASE),
+                b'header', keypair, 'public key', passphrase=PASSPHRASE),
         'generate keypair':
             lambda: crypt4gh_generate_keypair(tmp_path / 'a', tmp_path / 'b', PASSPHRASE, 'test'),
         'generate keypair material':

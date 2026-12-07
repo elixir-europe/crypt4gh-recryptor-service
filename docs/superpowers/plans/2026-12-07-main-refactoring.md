@@ -69,8 +69,11 @@ check record write is added.
 
 ### 3. Runner boundary and user-mode recryption
 
-- One payload model for each runner operation, shared by the parent and the runner.
-  `KeypairMaterial` becomes a model.
+- One frozen dataclass for each runner message, shared by the parent and the runner. The user
+  decided (2026-12-07) that pydantic models are for HTTP APIs only; the runner pipe is an
+  internal interface, and pydantic would add about 55 ms to each runner start. File paths stay
+  on the command line. `KeypairMaterial` stays a dataclass and is the key generation result on
+  both sides.
 - The runner has one recryption core.
 - User-mode recryption sends the compute public key on stdin, as compute mode does. This removes
   `storage.py`, `request_staging_dir`, `HEADERS_DIR`, `headers_dir` and the creation of the
@@ -205,11 +208,36 @@ The user approved this plan and the recommendations of all five open questions o
   tests). The real-OpenBao suite passed (15 tests). The `assert` in `ComputeStore.issue` was
   replaced by a read of the current pair through its ID.
 
+### Slice 3
+
+- The runner input is one frozen dataclass for each operation (`RunnerInput` and its six
+  subclasses in `crypt_runner.py`). Each has its operation name; the service sends its JSON form
+  on stdin, and the runner rebuilds it with the class for the operation. Paths of user key files
+  stay on the command line. Key generation returns `KeypairMaterial` on both sides.
+- The runner has one recryption core, `_recrypt`, and one header decoder. Both key kinds are
+  decoded with `validate=True`.
+- User-mode recryption sends the compute public key text on stdin. `storage.py`, `util.py`
+  (`request_staging_dir`), `HEADERS_DIR`, `headers_dir` and the creation of `headers/` are gone.
+  `str_as_list` moved to `compute_auth.py`, its only user. The README says that an existing
+  `headers/` directory can be removed.
+- `UnusableComputeKey` and `InvalidRunnerOutput` (both `RuntimeError`) replace the bare
+  `RuntimeError`s. `_keypair_status` maps an inspection's exit status. The unused `verbose`
+  parameters and the `decryption_passphrase` default are gone; the parameter is `passphrase`.
+- Tests first: "user recryption writes no file and needs no `headers` directory" and "setup
+  creates no `headers` directory" failed before the change. The earlier test that the staged
+  file was removed is replaced. New: an unexpected runner exit status for key material
+  inspection.
+- **Deviation from the review:** the runner messages are dataclasses, not pydantic models (user
+  decision, see the slice 3 text above). The possibilities for reading keys less often are in the
+  findings record, for the crypt4gh library update.
+- Refactor checkpoint: the suite was green before (688 passed) and after (691 passed). The
+  real-OpenBao suite passed (15 tests).
+
 ## Progress
 
 - [x] 1. Layering and names
 - [x] 2. Stored records and the OpenBao client
-- [ ] 3. Runner boundary and user-mode recryption
+- [x] 3. Runner boundary and user-mode recryption
 - [ ] 4. HTTP API models
 - [ ] 5. Compute wiring
 - [ ] 6. Tests

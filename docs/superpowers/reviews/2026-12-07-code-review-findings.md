@@ -236,3 +236,36 @@ All items are done on the branch.
   plain `{host}` is accepted now.
 - `main.py` repeated the settings error handling for each mode; one helper now handles both.
 - The `setup_files` docstring says that startup uses `configure` and that tests use `setup_files`.
+
+## Key reading in the runner (for the crypt4gh library update)
+
+**Status:** The user decided (2026-12-07) to keep the current behaviour in the main refactoring.
+These possibilities belong to the planned update of the crypt4gh library, on its own branch.
+
+Each recryption starts a new runner process, which reads the private key again and unlocks it
+again: the user private key file in user mode, and the key pair from OpenBao in compute mode.
+Measured on 2026-12-07: about 88 ms per recryption. About 45 ms is the process start; most of the
+rest is the scrypt key derivation that unlocks the private key.
+
+Observations:
+
+- The unlocked private key exists only in a process that ends at once. The server keeps the
+  passphrase in memory for its whole run, so this gives little more secrecy. The process boundary
+  mainly isolates the server from the library's `sys.exit` calls and its logging (`C4GH_LOG`).
+- If the user key file is replaced while the service runs, the next recryption uses the new
+  file, which the startup check did not see.
+- Compute mode reads OpenBao for each request so that several service processes share the
+  records. That is by design and stays.
+
+Possibilities:
+
+1. A long-lived runner process that unlocks the key once. Much faster; the unlocked key stays in
+   that process's memory.
+2. Unlock the key once in the server process. Simplest and fastest; the server is no longer
+   isolated from the library's `sys.exit` and logging, unless the library update removes them.
+3. Keep the current design. About 88 ms per recryption.
+4. Send the user key text on stdin instead of file paths, so that every operation except key
+   generation uses key text. This needs OpenSSH private key support in the runner's key text
+   code (now only `crypt4gh.keys.get_private_key(path)` reads OpenSSH keys).
+
+The choice depends on the expected request load, which is not known.

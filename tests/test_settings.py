@@ -596,7 +596,7 @@ def test_setup_completes_a_file_without_leaving_other_files(tmp_path: TmpPath,
     setup_files(mode)
 
     assert yaml.safe_load(path.read_text())['host'] == 'kept-host'
-    assert sorted(child.name for child in path.parent.iterdir()) == ['c4gh_config.yml', 'headers']
+    assert sorted(child.name for child in path.parent.iterdir()) == ['c4gh_config.yml']
 
 
 @pytest.mark.parametrize('mode', MODES)
@@ -631,7 +631,7 @@ def test_failed_replace_leaves_the_file_and_no_temporary_file(tmp_path: TmpPath,
         setup_files(mode)
 
     assert path.read_bytes() == before
-    assert sorted(child.name for child in path.parent.iterdir()) == ['c4gh_config.yml', 'headers']
+    assert sorted(child.name for child in path.parent.iterdir()) == ['c4gh_config.yml']
 
 
 @pytest.mark.parametrize('mode', MODES)
@@ -645,6 +645,19 @@ def test_setup_refuses_an_undeclared_key_and_leaves_the_file(tmp_path: TmpPath,
 
     assert 'private_key_passphrase' in str(error.value) and MARKER not in str(error.value)
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_setup_creates_no_headers_directory_and_keeps_an_existing_one(tmp_path: TmpPath,
+                                                                      mode: ServerMode) -> None:
+    fresh = setup_files(mode)
+    assert not (fresh / 'headers').exists()
+
+    earlier = fresh / 'headers' / 'earlier-file'
+    earlier.parent.mkdir()
+    earlier.write_text('left as it is')
+    setup_files(mode)
+    assert earlier.read_text() == 'left as it is'
 
 
 @pytest.mark.parametrize('mode', MODES)
