@@ -16,6 +16,12 @@ repos:
         entry: uv lock --check
         language: system
         pass_filenames: false
+      - id: mypy
+        name: mypy src
+        entry: uv run --locked mypy src
+        language: system
+        pass_filenames: false
+        types: [ python ]
   - repo: https://github.com/google/yapf
     rev: v0.40.2
     hooks:

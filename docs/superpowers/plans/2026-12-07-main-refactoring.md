@@ -340,6 +340,20 @@ The user approved this plan and the recommendations of all five open questions o
 - Test count: 709, the same as after part 5. No test changed its count except the split in part
   5 (one test became two). With `-W error::RuntimeWarning`, no coroutine was left unawaited.
 
+### Slice 7
+
+- `mypy` and `types-PyYAML` are in the `dev` dependency group. `uv add --dev` updated the lock
+  file with additions only (no other package version changed); `uv lock --check` passes.
+- A mypy override skips missing type information for the untyped `crypt4gh` and
+  `crypt4gh_recryptor` libraries only.
+- A local pre-commit hook runs `uv run --locked mypy src`. The CI pre-commit workflow runs all
+  hooks, so CI now checks types too. The hook passed with `pre-commit run mypy --all-files`.
+- `uv run --locked mypy src`: no issues in 24 source files. mypy prints a note that the
+  `tests.*` override section is unused, because the hook checks `src` only. Type checking the
+  tests is not in this plan; `test_openbao_client.py` has one known error (a `str` for an
+  `HttpUrl` setting).
+- Suite: 709 passed, flake8 has no findings.
+
 ## Progress
 
 - [x] 1. Layering and names
@@ -348,4 +362,4 @@ The user approved this plan and the recommendations of all five open questions o
 - [x] 4. HTTP API models
 - [x] 5. Compute wiring
 - [x] 6. Tests
-- [ ] 7. Type checking
+- [x] 7. Type checking
