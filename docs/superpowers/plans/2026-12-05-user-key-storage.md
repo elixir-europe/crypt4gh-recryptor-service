@@ -10,7 +10,7 @@
 
 **Spec:** [User-side secret storage design](../specs/2026-12-04-user-key-storage-design.md), revision `8324a37`.
 
-**Status:** The user approved this plan on 2026-12-05. It was revised the same day to apply review fixes; the revision is for user review. On 2026-12-06, after Task 3, this branch was rebased onto `main` with the header-memory-only work; the coordination table and Task 5 reflect it.
+**Status:** The user approved this plan on 2026-12-05. It was revised the same day to apply review fixes; the revision is for user review. On 2026-12-06, after Task 3, this branch was rebased onto `main` with the header-memory-only work; the coordination table and Task 5 reflect it. On 2026-12-07, it was rebased onto `main` at `82111e3`, which refactors the runner and compute recryption; the coordination table reflects it.
 
 ## Global constraints
 
@@ -27,8 +27,9 @@
 
 | Coordinate with | Item |
 |---|---|
-| `header-memory-only` (merged into `main` at `b721998`; this branch was rebased onto it on 2026-12-06) | Headers pass through runner pipes and are not written to files. User recryption stages the fetched compute public key in a temporary per-request directory under `headers/`. Keep `crypt._run_crypt_runner(operation, arguments, passphrase, header)`, which its tests replace. |
-| `secure-storage-design` worktree (compute-side design) | The shared passphrase rules in compute mode, the removal of the compute prompt and the future check of an unattended compute passphrase against existing compute keys. Agree on which PR lands first. |
+| `header-memory-only` (merged into `main` at `b721998`; this branch was rebased onto it on 2026-12-06) | Headers pass through runner pipes and are not written to files. User recryption stages the fetched compute public key in a temporary per-request directory under `headers/`. Keep the signature of `crypt._run_crypt_runner(operation, arguments, passphrase, **secrets)`, which tests replace. |
+| Runner refactor (on `main` at `42a5fb7` and `82111e3`; this branch was rebased onto it on 2026-12-07) | The runner sends operations through a table in which each operation returns its output or raises `OperationFailed`. Key-pair inspection gives its result only as a nonzero exit status, so it stays a separate check before the table. Compute recryption takes the passphrase from the request dependency as an argument, because `settings.private_key_passphrase` is removed. |
+| `secure-storage-design` worktree (compute-side design) | The shared passphrase rules in compute mode, the removal of the compute prompt and the future check of an unattended compute passphrase against existing compute keys. Agree on which PR lands first. On 2026-12-07 that branch creates `compute_keys` only in user mode, because compute keys move to OpenBao; this is the opposite of Task 4. The user decided on 2026-12-07 to keep Task 4 as planned and to resolve the difference when the branches meet. |
 | `crypt4gh-1-8-6` branch | Future work only. If that upgrade proceeds, rerun Task 1's tests against Crypt4GH 1.8.6. |
 
 ## File structure
