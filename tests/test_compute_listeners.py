@@ -7,6 +7,7 @@ the real `compute` command. Claim and record rules are unit-tested in test_compu
 OpenBao behaviour, separate processes and restarts are in tests/integration.
 """
 
+import asyncio
 import base64
 from contextlib import suppress
 import os
@@ -18,6 +19,7 @@ import time
 from typing import Annotated, cast, Iterator, NamedTuple
 
 from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
+from crypt4gh_recryptor_service.passphrase_check import check_compute_passphrase, CHECK_RECORD_PATH
 import httpx
 from nacl.public import PrivateKey
 import pytest
@@ -246,6 +248,15 @@ def compute_listeners(
                                capfd)
 
 
+def _claim_records(compute_listeners: ComputeListeners) -> dict[str, object]:
+    """The claim records; startup also writes the passphrase check record."""
+    return {
+        path: stored
+        for path, stored in compute_listeners.openbao.kv.records.items()
+        if path.startswith('claims/')
+    }
+
+
 def _state_files(state: Path) -> dict[Path, bytes]:
     return {
         path.relative_to(state): path.read_bytes() for path in state.rglob('*') if path.is_file()
@@ -299,7 +310,7 @@ def test_missing_token_cannot_create_compute_key(
     response = compute_listeners.request_compute_key(headers={})
 
     assert response.status_code == 401
-    assert compute_listeners.openbao.kv.writes == 0
+    assert _claim_records(compute_listeners) == {}
 
 
 def test_every_key_request_is_introspected_and_existing_key_is_reused(
@@ -371,7 +382,7 @@ def test_invalid_public_key_does_not_claim_or_create_key(
 
     assert 400 <= response.status_code < 500
     assert 'crypt4gh_compute_public_key' not in response.text
-    assert compute_listeners.openbao.kv.writes == 0
+    assert _claim_records(compute_listeners) == {}
 
 
 @pytest.mark.parametrize('claim',
@@ -393,7 +404,7 @@ def test_invalid_identity_does_not_claim_or_create_key(
     response = compute_listeners.request_compute_key()
     assert response.status_code == 401
     assert 'crypt4gh_compute_public_key' not in response.text
-    assert compute_listeners.openbao.kv.writes == 0
+    assert _claim_records(compute_listeners) == {}
 
 
 @pytest.mark.parametrize('failure', ['sealed', 'denied', 'lost response'])
@@ -592,7 +603,7 @@ def test_invalid_token_does_not_change_compute_key_records(
         headers={'Authorization': 'Bearer altered-token'})
 
     assert response.status_code == 401
-    assert compute_listeners.openbao.kv.writes == 0
+    assert _claim_records(compute_listeners) == {}
 
 
 @pytest.mark.parametrize('claim_overrides',
@@ -621,7 +632,7 @@ def test_denied_claims_do_not_change_compute_key_records(
     response = compute_listeners.request_compute_key()
 
     assert response.status_code == 401
-    assert compute_listeners.openbao.kv.writes == 0
+    assert _claim_records(compute_listeners) == {}
 
 
 def test_unreachable_keycloak_does_not_create_compute_key(
@@ -631,7 +642,7 @@ def test_unreachable_keycloak_does_not_create_compute_key(
     response = compute_listeners.request_compute_key()
 
     assert response.status_code == 503
-    assert compute_listeners.openbao.kv.writes == 0
+    assert _claim_records(compute_listeners) == {}
 
 
 def test_listener_boundaries_require_client_tls_and_isolate_routes(
@@ -739,7 +750,7 @@ def test_introspection_errors_do_not_log_or_return_credentials(
     output = response.text + compute_listeners.output()
     assert ACCESS_TOKEN not in output
     assert CLIENT_SECRET not in output
-    assert compute_listeners.openbao.kv.writes == 0
+    assert _claim_records(compute_listeners) == {}
 
 
 @pytest.mark.parametrize('settings_overrides', [{'dev_mode': 'true'}])
@@ -820,6 +831,32 @@ def test_startup_fails_closed_when_openbao_cannot_supply_the_client_secret(
             in result.error_output)
     for secret in (SERVICE_TOKEN, 'revoked-token', CLIENT_SECRET):
         assert secret not in result.error_output
+
+
+@pytest.mark.usefixtures('compute_state')
+def test_startup_stops_when_the_passphrase_does_not_unlock_the_check_record(
+        tmp_path: Annotated[Path, pytest.fixture],
+        settings_env: Annotated[dict[str, str], pytest.fixture],
+        mock_openbao: Annotated[MockOpenBao, pytest.fixture]) -> None:
+    asyncio.run(check_compute_passphrase(mock_openbao.kv, 'non-secret-earlier-passphrase'))
+    record = mock_openbao.kv.latest(CHECK_RECORD_PATH)
+
+    result = _run_compute_until_exit(tmp_path, settings_env)
+
+    assert result.exit_code == 1
+    assert ('Compute startup failed: The compute passphrase does not unlock the passphrase '
+            'check record in OpenBao' in result.error_output)
+    for secret in (PASSPHRASE, 'non-secret-earlier-passphrase', CLIENT_SECRET):
+        assert secret not in result.error_output
+    assert mock_openbao.kv.latest(CHECK_RECORD_PATH) == record
+
+
+def test_first_startup_creates_the_passphrase_check_record(
+        compute_listeners: Annotated[ComputeListeners, pytest.fixture]) -> None:
+    record = compute_listeners.openbao.kv.latest(CHECK_RECORD_PATH)
+
+    assert record['private_key'].startswith('-----BEGIN CRYPT4GH PRIVATE KEY-----')
+    assert compute_listeners.request_compute_key().status_code == 200
 
 
 @pytest.mark.usefixtures('compute_state')

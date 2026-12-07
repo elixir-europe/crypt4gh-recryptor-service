@@ -16,6 +16,8 @@ from crypt4gh_recryptor_service.compute_auth import KeycloakConfig, KeycloakIntr
 from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
 from crypt4gh_recryptor_service.config import ComputeSettings
 from crypt4gh_recryptor_service.openbao import OpenBaoConfig, OpenBaoKv, OpenBaoUnavailable
+from crypt4gh_recryptor_service.passphrase_check import (check_compute_passphrase,
+                                                         PassphraseCheckFailed)
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from fastapi import FastAPI
@@ -166,16 +168,21 @@ async def _keycloak_config(settings: ComputeSettings, kv: OpenBaoKv) -> Keycloak
 @asynccontextmanager
 async def compute_servers(settings: ComputeSettings,
                           passphrase: str) -> AsyncIterator[list[uvicorn.Server]]:
-    """Connect to OpenBao, read the Keycloak client secret and build both servers.
+    """Connect to OpenBao, read the Keycloak client secret, check the passphrase, build servers.
 
     Raises ValidationError for invalid settings and ComputeStartupError when OpenBao cannot
-    supply the client secret. No listener accepts requests before both checks succeed.
+    supply the client secret or the passphrase does not unlock the passphrase check record. No
+    listener accepts requests before these checks succeed.
     """
     config = ComputeListenersConfig.model_validate(settings)
     openbao = OpenBaoConfig.model_validate(settings)
     _reject_local_client_secret(settings)
     async with OpenBaoKv.connect(openbao) as kv:
         keycloak = await _keycloak_config(settings, kv)
+        try:
+            await check_compute_passphrase(kv, passphrase)
+        except PassphraseCheckFailed as error:
+            raise ComputeStartupError(str(error)) from None
         store = ComputeStore(kv,
                              _key_policy(settings),
                              partial(generate_compute_keypair, settings, passphrase))

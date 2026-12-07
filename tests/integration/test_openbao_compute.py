@@ -25,6 +25,7 @@ from typing import Annotated, cast, Iterator, NamedTuple
 from crypt4gh_recryptor_service.compute_server import compute_servers, ComputeStartupError
 from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
 from crypt4gh_recryptor_service.passphrase import PASSPHRASE_VARIABLE
+from crypt4gh_recryptor_service.passphrase_check import CHECK_RECORD_PATH
 from cryptography.hazmat.primitives import serialization
 import httpx
 from nacl.public import PrivateKey
@@ -180,6 +181,36 @@ def _startup_error(tmp_path: Path,
     return str(error.value)
 
 
+def test_restart_with_another_passphrase_stops_and_keeps_the_check_record(
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
+        tls: Annotated[TlsMaterial, pytest.fixture],
+        openbao: Annotated[OpenBaoServer, pytest.fixture],
+        service_token_file: Annotated[Path, pytest.fixture],
+        keycloak: Annotated[MockKeycloakTokenIntrospection, pytest.fixture]) -> None:
+    values = _compute_values(tls, free_port(), free_port(), keycloak, openbao, service_token_file)
+    write_service_state(tmp_path, ServerMode.COMPUTE, tls, {})
+    first_passphrase = 'non-secret-first-compute-passphrase'
+
+    with loaded_settings(tmp_path, ServerMode.COMPUTE, monkeypatch, values) as settings:
+
+        async def start(passphrase: str) -> None:
+            async with compute_servers(cast(ComputeSettings, settings), passphrase):
+                pass
+
+        asyncio.run(start(first_passphrase))
+        record = openbao.read_record(CHECK_RECORD_PATH)['data']
+        asyncio.run(start(first_passphrase))
+        with pytest.raises(ComputeStartupError) as error:
+            asyncio.run(start(PASSPHRASE))
+
+    assert 'does not unlock the passphrase check record' in str(error.value)
+    for secret in (first_passphrase, PASSPHRASE, KEYCLOAK_CLIENT_SECRET):
+        assert secret not in str(error.value)
+    assert openbao.read_record(CHECK_RECORD_PATH)['data'] == record
+    assert _metadata(openbao, CHECK_RECORD_PATH)['current_version'] == 1
+
+
 @pytest.mark.parametrize('secret_state', ['missing', 'denied', 'malformed', 'untrusted_server'])
 def test_startup_fails_closed_without_the_keycloak_client_secret(
         tmp_path: Annotated[Path, pytest.fixture],
@@ -226,7 +257,7 @@ def _service_status(openbao: OpenBaoServer,
         return client.request(method, f'/v1/{path}', json=body).status_code
 
 
-def test_service_policy_allows_only_claim_records_and_reading_the_client_secret(
+def test_service_policy_allows_only_claim_records_the_passphrase_check_and_the_client_secret(
         openbao: Annotated[OpenBaoServer, pytest.fixture],
         service_token_file: Annotated[Path, pytest.fixture]) -> None:
     token = service_token_file.read_text().strip()
@@ -237,6 +268,10 @@ def test_service_policy_allows_only_claim_records_and_reading_the_client_secret(
     assert _service_status(openbao, token, 'GET', f'{claims}/{"a" * 64}') == 200
     assert _service_status(openbao, token, 'GET', f'{MOUNT}/metadata/{PATH_PREFIX}/claims/x') == 404
     assert _service_status(openbao, token, 'GET', f'{data}/keycloak') == 200
+    assert _service_status(openbao, token, 'POST', f'{data}/{CHECK_RECORD_PATH}', record) == 200
+    assert _service_status(openbao, token, 'GET', f'{data}/{CHECK_RECORD_PATH}') == 200
+    assert _service_status(openbao, token, 'GET',
+                           f'{MOUNT}/metadata/{PATH_PREFIX}/{CHECK_RECORD_PATH}') == 200
 
     denied = [
         ('POST', f'{data}/keycloak', {
@@ -247,6 +282,15 @@ def test_service_policy_allows_only_claim_records_and_reading_the_client_secret(
         ('GET', f'{MOUNT}/data/other-deployment/claims/{"a" * 64}', None),
         ('POST', f'{MOUNT}/data/other-deployment/claims/{"a" * 64}', record),
         ('GET', f'{data}/other', None),
+        ('POST', f'{data}/{CHECK_RECORD_PATH}', {
+            'options': {
+                'cas': 1
+            }, 'data': {
+                'synthetic': 'replacement'
+            }
+        }),
+        ('DELETE', f'{data}/{CHECK_RECORD_PATH}', None),
+        ('DELETE', f'{MOUNT}/metadata/{PATH_PREFIX}/{CHECK_RECORD_PATH}', None),
         ('DELETE', f'{claims}/{"a" * 64}', None),
         ('POST', f'{MOUNT}/delete/{PATH_PREFIX}/claims/{"a" * 64}', {
             'versions': [1]

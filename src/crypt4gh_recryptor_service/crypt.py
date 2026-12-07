@@ -104,6 +104,20 @@ async def crypt4gh_inspect_keypair(private_key_path: Path,
         raise CryptCommandError(operation, exit_code) from None
 
 
+async def crypt4gh_inspect_key_material(material: KeypairMaterial,
+                                        passphrase: str | None) -> KeyPairStatus:
+    """Inspect a key pair that reaches the runner only through its stdin pipe."""
+    operation = 'inspect-key-material'
+    exit_code, _stdout = await _run_runner_process(operation, [],
+                                                   passphrase,
+                                                   private_key=material.private_key,
+                                                   public_key=material.public_key)
+    try:
+        return KeyPairStatus(exit_code)
+    except ValueError:
+        raise CryptCommandError(operation, exit_code) from None
+
+
 async def crypt4gh_recrypt_header(
     header: bytes,
     decryption_key_path: Path,

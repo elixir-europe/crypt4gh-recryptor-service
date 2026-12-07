@@ -44,6 +44,12 @@ path "{MOUNT}/metadata/{PATH_PREFIX}/claims/*" {{
 path "{MOUNT}/data/{PATH_PREFIX}/keycloak" {{
   capabilities = ["read"]
 }}
+path "{MOUNT}/data/{PATH_PREFIX}/passphrase-check" {{
+  capabilities = ["create", "read"]
+}}
+path "{MOUNT}/metadata/{PATH_PREFIX}/passphrase-check" {{
+  capabilities = ["read"]
+}}
 """
 STARTUP_TIMEOUT_SECS = 60
 DOCKER_TIMEOUT_SECS = 180

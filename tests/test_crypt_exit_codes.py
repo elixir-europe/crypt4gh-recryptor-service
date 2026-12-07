@@ -14,9 +14,10 @@ from typing import Annotated, Any, Callable, Coroutine, NamedTuple, NoReturn
 
 import crypt4gh.keys
 from crypt4gh_recryptor_service import crypt as crypt_module
-from crypt4gh_recryptor_service.compute_store import ComputeKeypair
+from crypt4gh_recryptor_service.compute_store import ComputeKeypair, KeypairMaterial
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair,
                                               crypt4gh_generate_keypair_material,
+                                              crypt4gh_inspect_key_material,
                                               crypt4gh_inspect_keypair,
                                               crypt4gh_recrypt_header,
                                               crypt4gh_recrypt_header_with_key_material,
@@ -152,6 +153,9 @@ def _operations(tmp_path: Path) -> dict[str, Callable[[], Coroutine[Any, Any, An
             lambda: crypt4gh_generate_keypair_material(PASSPHRASE, 'test'),
         'inspect keypair':
             lambda: crypt4gh_inspect_keypair(tmp_path / 'a', tmp_path / 'b', PASSPHRASE),
+        'inspect key material':
+            lambda: crypt4gh_inspect_key_material(
+                KeypairMaterial(public_key='public key', private_key='private key'), PASSPHRASE),
     }
 
 

@@ -108,6 +108,23 @@ class _PassphraseRequired(Exception):
 
 
 def inspect_keypair(private_key: str, public_key: str, passphrase: str | None) -> KeyPairStatus:
+    """Inspect a key pair in files."""
+    return _inspect(lambda: crypt4gh.keys.get_public_key(public_key),
+                    lambda unlock: crypt4gh.keys.get_private_key(private_key, unlock),
+                    passphrase)
+
+
+def inspect_key_material(private_key: str, public_key: str,
+                         passphrase: str | None) -> KeyPairStatus:
+    """Inspect a key pair given as Crypt4GH key text."""
+    return _inspect(lambda: _public_key(public_key),
+                    lambda unlock: _private_key(private_key, unlock),
+                    passphrase)
+
+
+def _inspect(load_public: Callable[[], bytes],
+             load_private: Callable[[Callable[[], str]], bytes],
+             passphrase: str | None) -> KeyPairStatus:
     passphrase_used = False
 
     def provide_passphrase() -> str:
@@ -119,8 +136,8 @@ def inspect_keypair(private_key: str, public_key: str, passphrase: str | None) -
         return passphrase
 
     try:
-        public_bytes = crypt4gh.keys.get_public_key(public_key)
-        private_bytes = crypt4gh.keys.get_private_key(private_key, provide_passphrase)
+        public_bytes = load_public()
+        private_bytes = load_private(provide_passphrase)
         if len(public_bytes) != KEY_LENGTH or len(private_bytes) != KEY_LENGTH:
             return KeyPairStatus.UNUSABLE
         derived_public_bytes = bytes(PrivateKey(private_bytes).public_key)
@@ -155,6 +172,7 @@ def _parse_arguments() -> argparse.Namespace:
     inspect = commands.add_parser('inspect-keypair')
     inspect.add_argument('--private-key', required=True)
     inspect.add_argument('--public-key', required=True)
+    commands.add_parser('inspect-key-material')
     return parser.parse_args()
 
 
@@ -164,10 +182,14 @@ def main() -> int:
     result_pipe = sys.stdout.buffer
     # Library messages go to stderr, so stdout carries only the operation's result.
     with contextlib.redirect_stdout(sys.stderr):
-        # Inspection gives its result only as the exit status, and every result is nonzero, so
-        # it is not one of the operations in the table.
+        # Inspections give their result only as the exit status, and every result is nonzero,
+        # so they are not operations in the table.
         if args.operation == 'inspect-keypair':
             return inspect_keypair(args.private_key, args.public_key, payload['passphrase'])
+        if args.operation == 'inspect-key-material':
+            return inspect_key_material(payload['private_key'],
+                                        payload['public_key'],
+                                        payload['passphrase'])
         try:
             result = _OPERATIONS[args.operation](args, payload)
         except OperationFailed as failure:
@@ -193,7 +215,7 @@ def recrypt_with_key_material(header: bytes,
                               encryption_key: str,
                               passphrase: str | None) -> bytes:
     with _fails_with(DECRYPTION_KEY_UNUSABLE):
-        decryption_key = _private_key(private_key, passphrase)
+        decryption_key = _private_key(private_key, lambda: passphrase)
         expected_public_key = _public_key(public_key)
     if bytes(PrivateKey(decryption_key).public_key) != expected_public_key:
         raise OperationFailed(KEYPAIR_MISMATCH)
@@ -215,11 +237,12 @@ def _pem_lines(text: str) -> list[bytes]:
     return [line.strip() for line in text.encode().splitlines() if line.strip()]
 
 
-def _private_key(text: str, passphrase: str | None) -> bytes:
+def _private_key(text: str, unlock: Callable[[], str | None]) -> bytes:
+    """Read a Crypt4GH private key; the library calls unlock only for an encrypted key."""
     stream = io.BytesIO(base64.b64decode(b''.join(_pem_lines(text)[1:-1]), validate=True))
     if stream.read(len(c4gh.MAGIC_WORD)) != c4gh.MAGIC_WORD:
         raise ValueError('Not a Crypt4GH private key')
-    return c4gh.parse_private_key(stream, lambda: passphrase)
+    return c4gh.parse_private_key(stream, unlock)
 
 
 def _public_key(text: str) -> bytes:

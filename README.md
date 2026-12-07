@@ -33,8 +33,9 @@ At startup, the service uses the first source that is configured, in this order:
 
 The service reports which source it uses, but not the passphrase. If the selected source cannot be
 read, startup stops. In user mode, startup also stops if the passphrase does not unlock the user
-private key. The service does not try the next source. Compute mode does not check the passphrase
-against existing compute keys at startup.
+private key. The service does not try the next source. In compute mode, startup stops if the
+passphrase does not unlock the passphrase check record in OpenBao (see
+[Passphrase check record](#passphrase-check-record)).
 
 After the service reads the environment variable, it removes the variable from its own process
 environment. Code that runs later in the service, and processes that the service starts, cannot
@@ -264,6 +265,7 @@ Compute uses these paths in the KV version 2 mount `<mount>`, below `<prefix>`:
 | Path                        | Content                                                                 |
 |-----------------------------|-------------------------------------------------------------------------|
 | `<prefix>/keycloak`         | Field `client_secret`: the Keycloak introspection client secret         |
+| `<prefix>/passphrase-check` | A key pair whose private key is encrypted with the compute passphrase   |
 | `<prefix>/claims/<locator>` | One record for each canonical user public key: the key, the first       |
 |                             | claimant's issuer and subject, all issued compute keypairs with their   |
 |                             | private keys and expiration times, and the current pair                 |
@@ -298,6 +300,29 @@ invalid and return `404 Unknown crypt4gh_compute_keypair_id`. Users get new comp
 cutover does not carry over. After the cutover, dispose of the old `compute_keys` directory and
 its backups as you would other private-key material. Compute does not read or delete it.
 
+#### Passphrase check record
+
+Compute encrypts the compute private keys with the private key passphrase. A wrong passphrase must
+not start compute: it cannot use the existing keys, and it would make new keys that need it.
+
+At startup, compute reads `<prefix>/passphrase-check`:
+
+- If the record does not exist, compute makes a new key pair, encrypts its private key with the
+  passphrase and writes the record. This occurs at the first startup in a new namespace.
+- If the record exists, compute confirms that the passphrase unlocks its private key. If it does not,
+  startup stops with `The compute passphrase does not unlock the passphrase check record in OpenBao`.
+- If the record is not valid, is deleted or destroyed, or OpenBao is not available, startup stops.
+  Compute never replaces the record.
+
+Limits:
+
+- The check does not cover claim records that compute wrote with another passphrase before the
+  record existed.
+- You cannot change the passphrase. The keys in existing records stay encrypted with the old
+  passphrase. To use a new passphrase, start with a new namespace, as in the cutover above.
+- If an administrator deletes the record and its metadata, the next startup makes a new record with
+  the passphrase that it has.
+
 #### Service identity and policy
 
 Give compute a token that has only this policy (replace `<mount>` and `<prefix>`):
@@ -310,6 +335,12 @@ path "<mount>/metadata/<prefix>/claims/*" {
   capabilities = ["read"]
 }
 path "<mount>/data/<prefix>/keycloak" {
+  capabilities = ["read"]
+}
+path "<mount>/data/<prefix>/passphrase-check" {
+  capabilities = ["create", "read"]
+}
+path "<mount>/metadata/<prefix>/passphrase-check" {
   capabilities = ["read"]
 }
 ```
