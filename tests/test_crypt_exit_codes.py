@@ -3,17 +3,23 @@
 The real crypt4gh-recryptor runner is used so the exit codes are the library's, not a stand-in:
 a usable header round-trips, an unreadable decryption key or a malformed header maps to a 422, and
 an unusable encryption key propagates as a command error instead of being reported as a malformed
-header.
+header. A runner that cannot start, and invalid generator output, are simulated.
 """
 
 import asyncio
+from datetime import datetime, timezone
 import os
 from pathlib import Path
-from typing import Annotated, NamedTuple
+from typing import Annotated, Any, Callable, Coroutine, NamedTuple, NoReturn
 
 import crypt4gh.keys
+from crypt4gh_recryptor_service import crypt as crypt_module
+from crypt4gh_recryptor_service.compute_store import ComputeKeypair
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair,
+                                              crypt4gh_generate_keypair_material,
+                                              crypt4gh_inspect_keypair,
                                               crypt4gh_recrypt_header,
+                                              crypt4gh_recrypt_header_with_key_material,
                                               CryptCommandError)
 from fastapi import HTTPException
 from nacl.public import PrivateKey
@@ -130,3 +136,62 @@ def test_recryption_with_an_unusable_encryption_key_propagates_the_command_error
         _recrypt(keypairs, input_header, keypairs.compute_private, bad_encryption)
 
     assert excinfo.value.exit_code == 2
+
+
+def _operations(tmp_path: Path) -> dict[str, Callable[[], Coroutine[Any, Any, Any]]]:
+    keypair = ComputeKeypair('a' * 32, 'public key', 'private key', datetime.now(timezone.utc))
+    return {
+        'recrypt':
+            lambda: crypt4gh_recrypt_header(b'header', tmp_path / 'a', tmp_path / 'b'),
+        'recrypt with key material':
+            lambda: crypt4gh_recrypt_header_with_key_material(
+                b'header', keypair, 'public key', decryption_passphrase=PASSPHRASE),
+        'generate keypair':
+            lambda: crypt4gh_generate_keypair(tmp_path / 'a', tmp_path / 'b', PASSPHRASE, 'test'),
+        'generate keypair material':
+            lambda: crypt4gh_generate_keypair_material(PASSPHRASE, 'test'),
+        'inspect keypair':
+            lambda: crypt4gh_inspect_keypair(tmp_path / 'a', tmp_path / 'b', PASSPHRASE),
+    }
+
+
+@pytest.mark.parametrize('operation',
+                         [
+                             'recrypt',
+                             'recrypt with key material',
+                             'generate keypair',
+                             'generate keypair material',
+                             'inspect keypair'
+                         ])
+def test_runner_that_cannot_start_is_a_server_error_not_a_header_error(
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
+        operation: str) -> None:
+    async def cannot_start(*args: Any, **kwargs: Any) -> NoReturn:
+        raise PermissionError(f'synthetic {PASSPHRASE}')
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', cannot_start)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        asyncio.run(_operations(tmp_path)[operation]())
+
+    assert type(excinfo.value) is RuntimeError
+    assert str(excinfo.value).startswith('Unable to start Crypt4GH ')
+    assert excinfo.value.__cause__ is None and excinfo.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    'output', [b'', b'not json', b'[]', b'{"public_key": "x"}'],
+    ids=['empty', 'not JSON', 'list', 'no private key'])
+def test_invalid_generator_output_is_a_server_error_without_its_content(
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture], output: bytes) -> None:
+    async def runner(*args: Any, **kwargs: Any) -> bytes:
+        return output
+
+    monkeypatch.setattr(crypt_module, '_run_crypt_runner', runner)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        asyncio.run(crypt4gh_generate_keypair_material(PASSPHRASE, 'test'))
+
+    assert str(excinfo.value) == 'Crypt4GH key generation returned invalid output'
+    assert excinfo.value.__cause__ is None and excinfo.value.__suppress_context__
