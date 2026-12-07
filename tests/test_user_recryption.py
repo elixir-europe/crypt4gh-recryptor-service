@@ -30,9 +30,7 @@ def settings(tmp_path: Annotated[Path, pytest.fixture],
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', CONFIGURED_PASSPHRASE)
     user_settings = UserSettings()
-    for directory in (user_settings.user_keys_dir,
-                      user_settings.compute_keys_dir,
-                      user_settings.headers_dir):
+    for directory in (user_settings.user_keys_dir, user_settings.headers_dir):
         directory.mkdir(parents=True)
     return user_settings
 
