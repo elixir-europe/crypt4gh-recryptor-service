@@ -5,7 +5,9 @@ gives the working directory in the validation context. A path never depends on t
 directory.
 """
 
+import ipaddress
 from pathlib import Path
+import re
 from string import Formatter
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -52,15 +54,41 @@ def _existing_file(path: Path) -> Path:
 
 
 def _host_template(value: str) -> str:
-    """A path that may hold the placeholder `{host}`, and no other placeholder."""
+    """A path that may hold the placeholder `{host}`, without a format, and no other."""
     invalid = ValueError('Use no placeholder other than {host}')
     try:
-        names = [name for _, name, _, _ in Formatter().parse(value) if name is not None]
+        fields = [(name, spec, conversion)
+                  for _, name, spec, conversion in Formatter().parse(value)
+                  if name is not None]
     except ValueError:
         raise invalid from None
-    if any(name != 'host' for name in names):
+    if any(field != ('host', '', None) for field in fields):
         raise invalid
     return value
+
+
+_HOST_LABEL = r'[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+_HOST_NAME = re.compile(rf'(?=.{{1,253}}$){_HOST_LABEL}(\.{_HOST_LABEL})*\.?')
+
+
+def _is_ip_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _host(value: str) -> str:
+    """A host name (RFC 1123) or an IP address. It is used in file names, commands and URLs."""
+    if not (_is_ip_address(value) or _HOST_NAME.fullmatch(value)):
+        raise ValueError('Use a host name or an IP address')
+    return value
+
+
+def url_host(host: str) -> str:
+    """The host as a URL writes it: an IPv6 address is in brackets."""
+    return f'[{host}]' if ':' in host else host
 
 
 def _without_credentials(url: HttpUrl) -> HttpUrl:
@@ -105,6 +133,6 @@ HttpsUrlText = Annotated[str, AfterValidator(_https_url_text)]
 HostPathTemplate = Annotated[str, AfterValidator(_host_template)]
 NonEmptyStr = Annotated[str, StringConstraints(min_length=1)]
 StrippedNonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-Host = StrippedNonEmptyStr
+Host = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_host)]
 Port = Annotated[int, Field(ge=1, le=65535)]
 PathSegments = Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$')]

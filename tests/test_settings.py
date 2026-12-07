@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Annotated, Any
 
+from crypt4gh_recryptor_service import config
 from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                ENV_FILE,
                                                environment_name,
@@ -433,9 +434,16 @@ def test_relative_certificate_path_that_is_missing_names_the_setting(monkeypatch
     assert 'keycloak.ca_path (' in _load_error(ServerMode.USER)
 
 
-@pytest.mark.parametrize(
-    'template', ['certs/{name}.pem', 'certs/{host.pem', 'certs/{0}.pem'],
-    ids=['unknown-name', 'open-brace', 'position'])
+TEMPLATES = {
+    'unknown-name': 'certs/{name}.pem',
+    'open-brace': 'certs/{host.pem',
+    'position': 'certs/{0}.pem',
+    'conversion': 'certs/{host!r}.pem',
+    'format': 'certs/{host:>9}.pem',
+}
+
+
+@pytest.mark.parametrize('template', TEMPLATES.values(), ids=TEMPLATES.keys())
 @pytest.mark.parametrize('setting', ['tls.cert_path', 'tls.key_path'])
 def test_tls_path_template_with_another_placeholder_names_the_setting(monkeypatch: MonkeyPatch,
                                                                       required: Required,
@@ -444,6 +452,43 @@ def test_tls_path_template_with_another_placeholder_names_the_setting(monkeypatc
     _set_environment(monkeypatch, ServerMode.USER, required[ServerMode.USER] | {setting: template})
 
     assert f'\n{setting} (' in _load_error(ServerMode.USER)
+
+
+INVALID_HOSTS = [
+    '-install', 'evil.test/path?', '../../etc', 'a b', 'under_score.test', 'a..b', '-a.test'
+]
+VALID_HOSTS = ['localhost', 'compute.example.org', 'host-1.test.', '127.0.0.1', '::1', 'fe80::1']
+HOST_SETTINGS = [(ServerMode.USER, 'host'), (ServerMode.USER, 'compute.host'),
+                 (ServerMode.COMPUTE, 'pulsar.host')]
+
+
+@pytest.mark.parametrize('host', INVALID_HOSTS)
+@pytest.mark.parametrize(('mode', 'setting'), HOST_SETTINGS)
+def test_host_that_is_not_a_host_name_or_ip_address_names_the_setting(monkeypatch: MonkeyPatch,
+                                                                      required: Required,
+                                                                      mode: ServerMode,
+                                                                      setting: str,
+                                                                      host: str) -> None:
+    _set_environment(monkeypatch, mode, required[mode] | {setting: host})
+
+    message = _load_error(mode)
+
+    assert f'\n{setting} (' in message and host not in message
+
+
+@pytest.mark.parametrize('host', VALID_HOSTS)
+def test_host_names_and_ip_addresses_are_accepted(monkeypatch: MonkeyPatch,
+                                                  required: Required,
+                                                  host: str) -> None:
+    _set_environment(monkeypatch,
+                     ServerMode.USER,
+                     required[ServerMode.USER] | {
+                         'host': host, 'compute.host': host
+                     })
+
+    settings = load_settings(ServerMode.USER)
+
+    assert settings.host == host and settings.compute.host == host
 
 
 @pytest.mark.parametrize(
@@ -551,6 +596,41 @@ def test_setup_completes_a_file_without_leaving_other_files(tmp_path: TmpPath,
     setup_files(mode)
 
     assert yaml.safe_load(path.read_text())['host'] == 'kept-host'
+    assert sorted(child.name for child in path.parent.iterdir()) == ['c4gh_config.yml', 'headers']
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_setup_completes_the_target_of_a_symbolic_link_and_keeps_the_link(
+        tmp_path: TmpPath, mode: ServerMode) -> None:
+    target = tmp_path / 'managed' / 'config.yml'
+    target.parent.mkdir()
+    target.write_text('host: kept-host\n')
+    link = _yaml_path(tmp_path, mode)
+    link.parent.mkdir()
+    link.symlink_to(target)
+
+    setup_files(mode)
+
+    assert link.is_symlink() and link.resolve() == target
+    content = yaml.safe_load(target.read_text())
+    assert content['host'] == 'kept-host' and 'port' in content
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_failed_replace_leaves_the_file_and_no_temporary_file(tmp_path: TmpPath,
+                                                              monkeypatch: MonkeyPatch,
+                                                              mode: ServerMode) -> None:
+    path = _write_yaml(tmp_path, mode, {'host': 'kept-host'})
+    before = path.read_bytes()
+
+    def failing_replace(source: str, destination: str) -> None:
+        raise OSError('no space left')
+
+    monkeypatch.setattr(config.os, 'replace', failing_replace)
+    with pytest.raises(OSError):
+        setup_files(mode)
+
+    assert path.read_bytes() == before
     assert sorted(child.name for child in path.parent.iterdir()) == ['c4gh_config.yml', 'headers']
 
 

@@ -37,6 +37,7 @@ from crypt4gh_recryptor_service.settings_types import (ExistingFile,
                                                        Port,
                                                        StrictModel,
                                                        StrippedNonEmptyStr,
+                                                       url_host,
                                                        WORKING_DIR_CONTEXT,
                                                        WorkingPath)
 from cryptography import x509
@@ -191,6 +192,10 @@ class ComputeEndpointSettings(StrictModel):
     host: Host = DEFAULT_HOST
     port: Port = DEFAULT_PORT_COMPUTE
     ca_path: OptionalExistingFile = None
+
+    @property
+    def base_url(self) -> str:
+        return f'https://{url_host(self.host)}:{self.port}'
 
     def tls_context(self) -> ssl.SSLContext:
         return _tls_context(self.ca_path)
@@ -608,16 +613,24 @@ def _with_defaults(model: type[StrictModel], mapping: Mapping[str, Any]) -> dict
 
 
 def _write_private_file(path: Path, text: str) -> None:
-    """Replace the file in one step, so that a failed write leaves the earlier file."""
+    """Replace the file in one step, so that a failed write leaves the earlier file.
+
+    A symbolic link stays: the file that it points to is replaced.
+    """
+    target = path.resolve()
     with tempfile.NamedTemporaryFile(
-            'w', dir=path.parent, prefix=f'.{path.name}.', delete=False) as temporary:
+            'w', dir=target.parent, prefix=f'.{target.name}.', delete=False) as temporary:
         # NamedTemporaryFile makes the file with mode 0600.
         try:
             temporary.write(text)
         except BaseException:
             Path(temporary.name).unlink()
             raise
-    os.replace(temporary.name, path)
+    try:
+        os.replace(temporary.name, target)
+    except BaseException:
+        Path(temporary.name).unlink()
+        raise
 
 
 def _complete_files(mode: ServerMode, sources: _Sources) -> None:
@@ -635,6 +648,9 @@ def _complete_files(mode: ServerMode, sources: _Sources) -> None:
 
 def setup_files(mode: ServerMode) -> Path:
     """Create the working directory and complete its YAML file; return the working directory.
+
+    Startup uses `configure`, which also loads the settings. Tests use this function to prepare
+    a working directory without loading the settings.
 
     The file gets every setting. Values already in the file stay. A missing setting gets its
     default, or null if it is required. A file that has every setting is not written again, so

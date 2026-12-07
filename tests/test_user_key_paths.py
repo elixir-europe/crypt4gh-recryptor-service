@@ -130,12 +130,24 @@ def test_recryption_uses_the_configured_private_key(settings: Annotated[UserSett
     assert session_keys(response.json()['crypt4gh_header'], compute_key) == [session_key]
 
 
-def test_compute_key_request_sends_the_configured_public_key(
-        settings: Annotated[UserSettings, pytest.fixture]) -> None:
+@pytest.mark.parametrize(('host', 'url_host'), [('compute.test', 'compute.test'), ('::1', '[::1]')])
+def test_compute_key_request_uses_the_configured_public_key_and_compute_host(
+        working_dir: Annotated[Path, pytest.fixture], tmp_path: TmpPath, host: str,
+        url_host: str) -> None:
+    settings = user_settings(
+        working_dir,
+        {
+            'keys.private_key_path': str(RELATIVE_PRIVATE_KEY),
+            'keys.public_key_path': str(tmp_path / 'elsewhere' / 'my.pub'),
+            'compute.host': host,
+            'compute.port': 7010,
+        })
     user_key = _write_pair(settings)
     sent: list[dict] = []
+    urls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
         sent.append(json.loads(request.content))
         return httpx.Response(
             200,
@@ -153,6 +165,7 @@ def test_compute_key_request_sends_the_configured_public_key(
 
     asyncio.run(fetch())
 
+    assert urls == [f'https://{url_host}:7010/get_compute_key_info']
     [payload] = sent
     sent_key = payload['crypt4gh_user_public_key']
     assert base64.b64decode(sent_key.splitlines()[1]) == bytes(user_key.public_key)

@@ -1,7 +1,7 @@
 import asyncio
 from functools import partial
 from pathlib import Path
-from typing import NoReturn
+from typing import Callable, NoReturn, TypeVar
 
 from crypt4gh_recryptor_service import compute_server
 from crypt4gh_recryptor_service.cert import setup_ssl_cert
@@ -19,22 +19,18 @@ import typer
 
 app = typer.Typer()
 
+Loaded = TypeVar('Loaded')
+
 
 def _fail(message: str) -> NoReturn:
     typer.echo(message, err=True)
     raise typer.Exit(code=1)
 
 
-def _user_settings() -> UserSettings:
+def _settings(configure_mode: Callable[[], Loaded]) -> Loaded:
+    """The configured settings, or stop with every settings problem."""
     try:
-        return configure(ServerMode.USER)
-    except SettingsError as error:
-        _fail(str(error))
-
-
-def _compute_settings() -> ComputeSettings:
-    try:
-        return configure(ServerMode.COMPUTE)
+        return configure_mode()
     except SettingsError as error:
         _fail(str(error))
 
@@ -76,7 +72,7 @@ def _serve_user(settings: UserSettings, passphrase: str | None) -> None:
 @app.command()
 def user() -> None:
     """Runs crypt4gh-recryptor-service in user mode"""
-    settings = _user_settings()
+    settings = _settings(lambda: configure(ServerMode.USER))
     keys = _user_keys(settings)
     setup_ssl_cert(settings)
     _serve_user(settings, keys.passphrase)
@@ -85,7 +81,7 @@ def user() -> None:
 @app.command()
 def compute() -> None:
     """Runs crypt4gh-recryptor-service in compute mode"""
-    settings = _compute_settings()
+    settings = _settings(lambda: configure(ServerMode.COMPUTE))
     _serve_compute(settings, _compute_passphrase(settings.keys.passphrase_path))
 
 

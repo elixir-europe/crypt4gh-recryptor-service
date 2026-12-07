@@ -221,3 +221,18 @@ A review of `code-quality-review` against `main` found these items. All are done
 - A problem with a whole section, such as `keys: 5` in the YAML file, was reported with an
   environment name for the section (`C4GH_RECRYPTOR_COMPUTE_KEYS`) that does not exist. Such a
   problem now names only the section.
+
+## Second branch review (2026-12-07)
+
+All items are done on the branch.
+
+- The atomic YAML write replaced a symbolic link with a normal file. It now replaces the file that
+  the link points to.
+- A failed replace left the temporary file. It is now removed.
+- `host`, `compute.host` and `pulsar.host` accepted any text. The value is used in file names, in
+  the mkcert command and in the compute URL. They now accept only a host name or an IP address,
+  and the compute URL puts an IPv6 address in brackets.
+- `tls.cert_path` and `tls.key_path` accepted `{host}` with a conversion or a format. Only the
+  plain `{host}` is accepted now.
+- `main.py` repeated the settings error handling for each mode; one helper now handles both.
+- The `setup_files` docstring says that startup uses `configure` and that tests use `setup_files`.
