@@ -24,7 +24,8 @@ The passphrase unlocks the encrypted private keys of the service. The service ne
 
 At startup, the service uses the first source that is configured, in this order:
 
-1. The environment variable `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE`.
+1. The environment variable `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE`, written in capital letters.
+   Earlier versions also accepted other cases. If such a spelling is set, startup stops.
 2. A protected file. Give its path in the `private_key_passphrase_file` setting, or in the
    environment variable `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE_FILE`. The path is configuration and
    can be in `c4gh_config.yml`. The file content is the secret.

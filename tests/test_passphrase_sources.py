@@ -123,6 +123,22 @@ def test_compute_refuses_an_empty_passphrase(tmp_path: Annotated[Path, pytest.fi
     assert 'empty' in str(excinfo.value)
 
 
+@pytest.mark.parametrize('name',
+                         [PASSPHRASE_VARIABLE.lower(), 'C4gh_Recryptor_Private_Key_Passphrase'])
+def test_passphrase_variable_with_other_case_fails_with_guidance_and_is_removed(
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture], name: str) -> None:
+    # Earlier versions read the variable without regard to case. Ignoring it would be silent.
+    monkeypatch.setenv(name, SECRET)
+
+    with pytest.raises(PassphraseSourceError) as excinfo:
+        configured_passphrase('')
+
+    message = str(excinfo.value)
+    assert name in message and PASSPHRASE_VARIABLE in message
+    assert SECRET not in message
+    assert name not in os.environ
+
+
 def test_no_configured_source_gives_no_passphrase() -> None:
     assert configured_passphrase('') is None
 

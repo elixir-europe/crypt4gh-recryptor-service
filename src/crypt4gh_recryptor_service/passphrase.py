@@ -50,6 +50,7 @@ def configured_passphrase(passphrase_file: str) -> Passphrase | None:
     A set but empty environment variable is a configured source with an empty passphrase. After
     the variable is read, it is removed from the process environment.
     """
+    _reject_other_spellings()
     if PASSPHRASE_VARIABLE in os.environ:
         return Passphrase(
             os.environ.pop(PASSPHRASE_VARIABLE),
@@ -61,6 +62,21 @@ def configured_passphrase(passphrase_file: str) -> Passphrase | None:
             PassphraseSource.FILE,
             f'the file {passphrase_file}')
     return None
+
+
+def _reject_other_spellings() -> None:
+    # Earlier versions read the variable without regard to case. Do not ignore such a variable
+    # silently, and do not leave it in the environment for later code and child processes.
+    others = [
+        name for name in os.environ
+        if name.upper() == PASSPHRASE_VARIABLE and name != PASSPHRASE_VARIABLE
+    ]
+    for name in others:
+        del os.environ[name]
+    if others:
+        raise PassphraseSourceError(
+            f'The environment variable {others[0]} is set. The service reads the passphrase only '
+            f'from {PASSPHRASE_VARIABLE}, written in capital letters. Set that variable instead.')
 
 
 def require_compute_passphrase(passphrase_file: str) -> Passphrase:
