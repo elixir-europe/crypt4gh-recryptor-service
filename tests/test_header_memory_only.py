@@ -231,7 +231,7 @@ def compute(exposure: Annotated[ExposureMonitor, pytest.fixture],
     public_app.include_router(compute_module.public_router)
     internal_app.include_router(compute_module.internal_router)
     for app in (public_app, internal_app):
-        app.dependency_overrides[compute_module.compute_store] = lambda: store
+        app.dependency_overrides[compute_module.get_compute_store] = lambda: store
         app.state.private_key_passphrase = startup_passphrase
     # Authentication is covered in test_compute_auth; this module covers header handling.
     public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(

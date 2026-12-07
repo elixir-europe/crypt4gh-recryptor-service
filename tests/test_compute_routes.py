@@ -18,13 +18,10 @@ import crypt4gh.keys
 import crypt4gh_recryptor_service.compute as compute_module
 from crypt4gh_recryptor_service.app import get_private_key_passphrase
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
-from crypt4gh_recryptor_service.compute_store import (ComputeKeypair,
-                                                      ComputeStore,
-                                                      KeypairMaterial,
-                                                      KeyPolicy,
-                                                      record_locator)
+from crypt4gh_recryptor_service.compute_store import (ComputeStore, KeyPolicy, record_locator)
 from crypt4gh_recryptor_service.config import ServerMode, setup_files, VERSION
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
+from crypt4gh_recryptor_service.key_text import KeypairMaterial
 from crypt4gh_recryptor_service.secret_sources import (passphrase_variable,
                                                        require_compute_passphrase)
 from fastapi import FastAPI
@@ -91,7 +88,7 @@ def client(tmp_path: Annotated[Path, pytest.fixture],
     public_app.include_router(compute_module.public_router)
     internal_app.include_router(compute_module.internal_router)
     for app in (public_app, internal_app):
-        app.dependency_overrides[compute_module.compute_store] = lambda: store
+        app.dependency_overrides[compute_module.get_compute_store] = lambda: store
         app.dependency_overrides[get_private_key_passphrase] = lambda: PASSPHRASE
     public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(
         iss='https://realm.test', sub='user-a')
@@ -110,7 +107,7 @@ def job_public_key() -> str:
     return public_key_pem(PrivateKey.generate())
 
 
-Recryption = tuple[bytes, ComputeKeypair, str]
+Recryption = tuple[bytes, KeypairMaterial, str]
 
 
 @pytest.fixture
@@ -121,7 +118,7 @@ def recryptions(client: Annotated['ComputeClients', pytest.fixture],
     before = _local_files(client.working_dir)
 
     async def record_recryption(header: bytes,
-                                compute_keypair: ComputeKeypair,
+                                compute_keypair: KeypairMaterial,
                                 encryption_public_key: str,
                                 decryption_passphrase: str | None = None) -> bytes:
         assert _local_files(client.working_dir) == before
@@ -328,9 +325,9 @@ def test_accepted_recryption_finishes_with_its_pair_while_the_old_id_expires_and
 
     async def exercise() -> None:
         accepted, release = asyncio.Event(), asyncio.Event()
-        used: list[ComputeKeypair] = []
+        used: list[KeypairMaterial] = []
 
-        async def hold(header: bytes, compute_keypair: ComputeKeypair, *args: Any,
+        async def hold(header: bytes, compute_keypair: KeypairMaterial, *args: Any,
                        **kwargs: Any) -> bytes:
             used.append(compute_keypair)
             accepted.set()
@@ -497,7 +494,7 @@ def test_real_compute_keys_work_with_an_unattended_passphrase_source(
                          partial(compute_module.generate_compute_keypair, 'test', passphrase),
                          client.clock)
     for test_client in (client.public, client.internal):
-        test_client.app.dependency_overrides[compute_module.compute_store] = lambda: store
+        test_client.app.dependency_overrides[compute_module.get_compute_store] = lambda: store
         test_client.app.dependency_overrides[get_private_key_passphrase] = lambda: passphrase
     user, job, session_key = PrivateKey.generate(), PrivateKey.generate(), os.urandom(32)
 

@@ -6,7 +6,7 @@ Errors never carry OpenBao responses, tokens or record contents.
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import re
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Protocol
 
 from crypt4gh_recryptor_service.config import OpenBaoSettings
 from crypt4gh_recryptor_service.secret_sources import openbao_token, SecretSourceError
@@ -33,6 +33,15 @@ class OpenBaoConflict(Exception):
 class VersionedData:
     version: int
     data: dict[str, Any]
+
+
+class KeyValueStore(Protocol):
+    """Versioned records with check-and-set writes, as OpenBaoKv provides them."""
+    async def read(self, path: str) -> VersionedData | None:
+        ...
+
+    async def write(self, path: str, data: dict[str, Any], cas: int) -> int:
+        ...
 
 
 class OpenBaoKv:

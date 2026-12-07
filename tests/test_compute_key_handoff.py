@@ -12,12 +12,10 @@ from pathlib import Path
 import sys
 from typing import Annotated, Any
 
-from crypt4gh_recryptor_service.compute_store import (canonical_public_key,
-                                                      ComputeKeypair,
-                                                      KeypairMaterial)
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair_material,
                                               crypt4gh_recrypt_header_with_key_material,
                                               CryptCommandError)
+from crypt4gh_recryptor_service.key_text import canonical_public_key, KeypairMaterial
 from crypt4gh_recryptor_service.secret_sources import passphrase_variables
 from fastapi import HTTPException
 from nacl.public import PrivateKey
@@ -50,12 +48,9 @@ def _files(directory: Path) -> set[Path]:
     return {path for path in directory.rglob('*') if path.is_file()}
 
 
-def _keypair(material: KeypairMaterial) -> ComputeKeypair:
-    from datetime import datetime, timezone
-    return ComputeKeypair('a' * 32,
-                          canonical_public_key(material.public_key),
-                          material.private_key,
-                          datetime.now(timezone.utc))
+def _keypair(material: KeypairMaterial) -> KeypairMaterial:
+    return KeypairMaterial(
+        public_key=canonical_public_key(material.public_key), private_key=material.private_key)
 
 
 @pytest.fixture
@@ -131,10 +126,8 @@ def test_unusable_stored_keypair_fails_closed_as_server_error(generated: Annotat
     if damage == 'wrong passphrase':
         passphrase = 'another-passphrase'
     else:
-        keypair = ComputeKeypair(keypair.pair_id,
-                                 public_key_pem(PrivateKey.generate()),
-                                 keypair.private_key,
-                                 keypair.expiration)
+        keypair = KeypairMaterial(
+            public_key=public_key_pem(PrivateKey.generate()), private_key=keypair.private_key)
 
     with pytest.raises(RuntimeError) as error:
         asyncio.run(

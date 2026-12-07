@@ -7,14 +7,12 @@ header. A runner that cannot start, and invalid generator output, are simulated.
 """
 
 import asyncio
-from datetime import datetime, timezone
 import os
 from pathlib import Path
 from typing import Annotated, Any, Callable, Coroutine, NamedTuple, NoReturn
 
 import crypt4gh.keys
 from crypt4gh_recryptor_service import crypt as crypt_module
-from crypt4gh_recryptor_service.compute_store import ComputeKeypair, KeypairMaterial
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair,
                                               crypt4gh_generate_keypair_material,
                                               crypt4gh_inspect_key_material,
@@ -22,6 +20,7 @@ from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair,
                                               crypt4gh_recrypt_header,
                                               crypt4gh_recrypt_header_with_key_material,
                                               CryptCommandError)
+from crypt4gh_recryptor_service.key_text import KeypairMaterial
 from fastapi import HTTPException
 from nacl.public import PrivateKey
 import pytest
@@ -140,7 +139,7 @@ def test_recryption_with_an_unusable_encryption_key_propagates_the_command_error
 
 
 def _operations(tmp_path: Path) -> dict[str, Callable[[], Coroutine[Any, Any, Any]]]:
-    keypair = ComputeKeypair('a' * 32, 'public key', 'private key', datetime.now(timezone.utc))
+    keypair = KeypairMaterial(public_key='public key', private_key='private key')
     return {
         'recrypt':
             lambda: crypt4gh_recrypt_header(b'header', tmp_path / 'a', tmp_path / 'b'),

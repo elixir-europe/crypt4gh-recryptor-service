@@ -130,6 +130,10 @@ splits. The slice notes list each such change.
 Verification: mypy runs from the project environment with no errors other than missing library
 stubs, or with stubs added.
 
+## Decisions
+
+The user approved this plan and the recommendations of all five open questions on 2026-12-07.
+
 ## Open questions
 
 1. **Spelling of "keypair".** The HTTP API uses `keypair` (`crypt4gh_compute_keypair_id`), and
@@ -160,9 +164,29 @@ stubs, or with stubs added.
 - Before implementation: approval of this plan and answers to the open questions.
 - After slice 7: review of the branch before a merge to `main`.
 
+## Slice notes
+
+### Slice 1
+
+- `key_text.py` holds the PEM framing (`begin_line`, `end_line`, `to_pem`, `pem_lines`,
+  `is_framed`), `canonical_public_key` and `KeypairMaterial`. The store and the runner use it.
+- `crypt4gh_recrypt_header_with_key_material` takes `KeypairMaterial`, not the store's
+  `ComputeKeypair`. `ComputeKeypair.material` gives it. `crypt.py` and `passphrase_check.py` no
+  longer import `compute_store`.
+- `KeyValueStore` is in `openbao.py`, next to `VersionedData`.
+- Renames: `KeyPairStatus` to `KeypairStatus`, `compute_store` (dependency) to
+  `get_compute_store`, `_try_write` to `_committed`, `MAX_ATTEMPTS` to `MAX_ISSUE_ATTEMPTS`,
+  `_record` to `_check_record`, and the test fixture `user_key_pairs` to `user_keypairs`.
+  Historical plans and reviews keep the earlier names.
+- **Deviation:** the stored private key check now uses `is_framed`, which ignores white space
+  around each line and empty lines, as the runner does when it reads the key. Before, a line with
+  surrounding white space or an empty line made the record invalid. No test covered that case.
+- Refactor checkpoint: the suite was green before (680 passed, 17 skipped) and after (the same).
+  flake8 has no findings; mypy has no new errors.
+
 ## Progress
 
-- [ ] 1. Layering and names
+- [x] 1. Layering and names
 - [ ] 2. Stored records and the OpenBao client
 - [ ] 3. Runner boundary and user-mode recryption
 - [ ] 4. HTTP API models

@@ -2,20 +2,19 @@ from typing import Annotated
 
 from crypt4gh_recryptor_service.app import get_private_key_passphrase, service_info
 from crypt4gh_recryptor_service.compute_auth import IntrospectionClaims, require_compute_token
-from crypt4gh_recryptor_service.compute_store import (canonical_public_key,
-                                                      Claimant,
+from crypt4gh_recryptor_service.compute_store import (Claimant,
                                                       ClaimConflict,
                                                       ComputeStore,
                                                       ComputeStoreUnavailable,
                                                       ExpiredComputeKey,
                                                       IssuedKey,
-                                                      KeypairMaterial,
                                                       UnknownComputeKey)
 from crypt4gh_recryptor_service.config import ServerMode
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair_material,
                                               crypt4gh_recrypt_header_with_key_material,
                                               decode_header_payload,
                                               encode_header_payload)
+from crypt4gh_recryptor_service.key_text import canonical_public_key, KeypairMaterial
 from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
                                                ComputeKeyInfoResponse,
                                                ComputeRecryptHeaderToJobKeyParams,
@@ -29,7 +28,7 @@ public_router = APIRouter()
 internal_router = APIRouter()
 
 
-def compute_store(request: Request) -> ComputeStore:
+def get_compute_store(request: Request) -> ComputeStore:
     return request.state.compute_store
 
 
@@ -45,7 +44,7 @@ async def info() -> InfoResponse:
 @public_router.post('/get_compute_key_info')
 async def get_compute_key_info(
     params: ComputeKeyInfoParams,
-    store: Annotated[ComputeStore, Depends(compute_store)],
+    store: Annotated[ComputeStore, Depends(get_compute_store)],
     identity: Annotated[IntrospectionClaims, Depends(require_compute_token)],
 ) -> ComputeKeyInfoResponse:
     try:
@@ -68,7 +67,7 @@ async def get_compute_key_info(
 @internal_router.post('/recrypt_header_to_job_key')
 async def recrypt_header_to_job_key(
     params: ComputeRecryptHeaderToJobKeyParams,
-    store: Annotated[ComputeStore, Depends(compute_store)],
+    store: Annotated[ComputeStore, Depends(get_compute_store)],
     passphrase: Annotated[str | None, Depends(get_private_key_passphrase)],
 ) -> ComputeRecryptHeaderToJobKeyResponse:
     issued = await _resolve_or_raise(store, params.compute_keypair_id)
@@ -84,7 +83,7 @@ async def recrypt_header_to_job_key(
 @internal_router.post('/recrypt_header_to_user_key')
 async def recrypt_header_to_user_key(
     params: ComputeRecryptHeaderToUserKeyParams,
-    store: Annotated[ComputeStore, Depends(compute_store)],
+    store: Annotated[ComputeStore, Depends(get_compute_store)],
     passphrase: Annotated[str | None, Depends(get_private_key_passphrase)],
 ) -> ComputeRecryptHeaderToUserKeyResponse:
     issued = await _resolve_or_raise(store, params.compute_keypair_id)
@@ -114,7 +113,7 @@ async def _recrypt(issued: IssuedKey,
     """Recrypt the header from the compute key to the encryption key; return it as base64."""
     recrypted = await crypt4gh_recrypt_header_with_key_material(
         decode_header_payload(header),
-        issued.keypair,
+        issued.keypair.material,
         encryption_public_key,
         decryption_passphrase=passphrase)
     return encode_header_payload(recrypted)

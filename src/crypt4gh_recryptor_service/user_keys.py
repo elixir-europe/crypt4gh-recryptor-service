@@ -10,7 +10,7 @@ from pathlib import Path
 
 from crypt4gh_recryptor_service.config import ServerMode, UserSettings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh_inspect_keypair
-from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
+from crypt4gh_recryptor_service.keypair_status import KeypairStatus
 from crypt4gh_recryptor_service.secret_sources import (from_terminal,
                                                        Secret,
                                                        unattended_sources_guidance)
@@ -65,7 +65,7 @@ async def prepare_user_keys(settings: UserSettings, configured: Secret | None,
     return UserKeys(private_key, public_key, passphrase)
 
 
-async def _inspect(private_key: Path, public_key: Path, passphrase: str | None) -> KeyPairStatus:
+async def _inspect(private_key: Path, public_key: Path, passphrase: str | None) -> KeypairStatus:
     try:
         return await crypt4gh_inspect_keypair(private_key, public_key, passphrase)
     except RuntimeError:
@@ -74,8 +74,8 @@ async def _inspect(private_key: Path, public_key: Path, passphrase: str | None) 
             f'Could not inspect the user key pair {private_key} and {public_key}.') from None
 
 
-def _unusable(status: KeyPairStatus, private_key: Path, public_key: Path) -> UserKeyStartupError:
-    if status is KeyPairStatus.MISMATCHED:
+def _unusable(status: KeypairStatus, private_key: Path, public_key: Path) -> UserKeyStartupError:
+    if status is KeypairStatus.MISMATCHED:
         return UserKeyStartupError(
             f'The user private key {private_key} and public key {public_key} do not match. '
             f'Restore the matching pair. The service does not change these files.')
@@ -98,10 +98,10 @@ async def _validate(private_key: Path,
         return await _validate_with_configured(private_key, public_key, configured)
 
     status = await _inspect(private_key, public_key, None)
-    if status is KeyPairStatus.UNENCRYPTED_MATCHING:
+    if status is KeypairStatus.UNENCRYPTED_MATCHING:
         _warn_unencrypted(private_key)
         return None
-    if status is not KeyPairStatus.PASSPHRASE_REQUIRED:
+    if status is not KeypairStatus.PASSPHRASE_REQUIRED:
         raise _unusable(status, private_key, public_key)
     if not terminal.available():
         raise UserKeyStartupError(
@@ -110,10 +110,10 @@ async def _validate(private_key: Path,
     for _ in range(MAX_PASSPHRASE_ATTEMPTS):
         typed = from_terminal(terminal, PASSPHRASE_PROMPT)
         status = await _inspect(private_key, public_key, typed.value)
-        if status is KeyPairStatus.UNLOCKED_MATCHING:
+        if status is KeypairStatus.UNLOCKED_MATCHING:
             print(typed.report())
             return typed.value
-        if status not in (KeyPairStatus.COULD_NOT_UNLOCK, KeyPairStatus.PASSPHRASE_REQUIRED):
+        if status not in (KeypairStatus.COULD_NOT_UNLOCK, KeypairStatus.PASSPHRASE_REQUIRED):
             raise _unusable(status, private_key, public_key)
         terminal.write('Could not unlock the user private key with this passphrase.')
     raise UserKeyStartupError(f'Could not unlock the user private key {private_key} after '
@@ -123,18 +123,18 @@ async def _validate(private_key: Path,
 async def _validate_with_configured(private_key: Path, public_key: Path,
                                     configured: Secret) -> str | None:
     status = await _inspect(private_key, public_key, configured.value)
-    if status is KeyPairStatus.UNENCRYPTED_MATCHING:
+    if status is KeypairStatus.UNENCRYPTED_MATCHING:
         _warn_unencrypted(private_key)
         print(f'The passphrase from {configured.origin} is not needed.')
         return None
-    if status is KeyPairStatus.UNLOCKED_MATCHING:
+    if status is KeypairStatus.UNLOCKED_MATCHING:
         print(configured.report())
         return configured.value
-    if status is KeyPairStatus.PASSPHRASE_REQUIRED:
+    if status is KeypairStatus.PASSPHRASE_REQUIRED:
         raise UserKeyStartupError(
             f'The user private key {private_key} is encrypted, and the passphrase from '
             f'{configured.origin} is empty.')
-    if status is KeyPairStatus.COULD_NOT_UNLOCK:
+    if status is KeypairStatus.COULD_NOT_UNLOCK:
         raise UserKeyStartupError(f'Could not unlock the user private key {private_key} with '
                                   f'the passphrase from {configured.origin}.')
     raise _unusable(status, private_key, public_key)

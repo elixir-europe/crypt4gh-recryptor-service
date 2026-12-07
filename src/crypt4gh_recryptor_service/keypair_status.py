@@ -1,7 +1,7 @@
 from enum import IntEnum
 
 
-class KeyPairStatus(IntEnum):
+class KeypairStatus(IntEnum):
     """Result of inspecting a key pair; each value is the runner's exit status for it."""
     UNENCRYPTED_MATCHING = 10
     UNLOCKED_MATCHING = 11

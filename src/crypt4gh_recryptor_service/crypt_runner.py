@@ -18,7 +18,8 @@ import crypt4gh.header
 import crypt4gh.keys
 from crypt4gh.keys import c4gh, ssh
 from crypt4gh_recryptor.operations import do_generate_keypair, do_recrypt_stream
-from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
+from crypt4gh_recryptor_service.key_text import pem_lines, to_pem
+from crypt4gh_recryptor_service.keypair_status import KeypairStatus
 from nacl.public import PrivateKey
 
 # The runner keeps the exit statuses of crypt4gh_recryptor.operations.do_recrypt_header, so
@@ -107,7 +108,7 @@ class _PassphraseRequired(Exception):
     pass
 
 
-def inspect_keypair(private_key: str, public_key: str, passphrase: str | None) -> KeyPairStatus:
+def inspect_keypair(private_key: str, public_key: str, passphrase: str | None) -> KeypairStatus:
     """Inspect a key pair in files."""
     return _inspect(lambda: crypt4gh.keys.get_public_key(public_key),
                     lambda unlock: crypt4gh.keys.get_private_key(private_key, unlock),
@@ -115,7 +116,7 @@ def inspect_keypair(private_key: str, public_key: str, passphrase: str | None) -
 
 
 def inspect_key_material(private_key: str, public_key: str,
-                         passphrase: str | None) -> KeyPairStatus:
+                         passphrase: str | None) -> KeypairStatus:
     """Inspect a key pair given as Crypt4GH key text."""
     return _inspect(lambda: _public_key(public_key),
                     lambda unlock: _private_key(private_key, unlock),
@@ -124,7 +125,7 @@ def inspect_key_material(private_key: str, public_key: str,
 
 def _inspect(load_public: Callable[[], bytes],
              load_private: Callable[[Callable[[], str]], bytes],
-             passphrase: str | None) -> KeyPairStatus:
+             passphrase: str | None) -> KeypairStatus:
     passphrase_used = False
 
     def provide_passphrase() -> str:
@@ -139,22 +140,22 @@ def _inspect(load_public: Callable[[], bytes],
         public_bytes = load_public()
         private_bytes = load_private(provide_passphrase)
         if len(public_bytes) != KEY_LENGTH or len(private_bytes) != KEY_LENGTH:
-            return KeyPairStatus.UNUSABLE
+            return KeypairStatus.UNUSABLE
         derived_public_bytes = bytes(PrivateKey(private_bytes).public_key)
     except _PassphraseRequired:
-        return KeyPairStatus.PASSPHRASE_REQUIRED
+        return KeypairStatus.PASSPHRASE_REQUIRED
     except (Exception, SystemExit):
         # After the passphrase is used, a failure cannot tell a wrong passphrase from a
         # damaged encrypted key. The library raises or exits, depending on the key format.
         if passphrase_used:
-            return KeyPairStatus.COULD_NOT_UNLOCK
-        return KeyPairStatus.UNUSABLE
+            return KeypairStatus.COULD_NOT_UNLOCK
+        return KeypairStatus.UNUSABLE
 
     if derived_public_bytes != public_bytes:
-        return KeyPairStatus.MISMATCHED
+        return KeypairStatus.MISMATCHED
     if passphrase_used:
-        return KeyPairStatus.UNLOCKED_MATCHING
-    return KeyPairStatus.UNENCRYPTED_MATCHING
+        return KeypairStatus.UNLOCKED_MATCHING
+    return KeypairStatus.UNENCRYPTED_MATCHING
 
 
 def _parse_arguments() -> argparse.Namespace:
@@ -204,8 +205,8 @@ def generate_keypair_material(passphrase: str, comment: str) -> dict[str, str]:
                                       passphrase.encode() if passphrase else None,
                                       comment.encode() if comment else None)
     return {
-        'private_key': _pem('PRIVATE', encoded),
-        'public_key': _pem('PUBLIC', bytes(key.public_key)),
+        'private_key': to_pem('PRIVATE', encoded),
+        'public_key': to_pem('PUBLIC', bytes(key.public_key)),
     }
 
 
@@ -228,18 +229,9 @@ def recrypt_with_key_material(header: bytes,
         return crypt4gh.header.serialize(packets)
 
 
-def _pem(kind: str, material: bytes) -> str:
-    encoded = base64.b64encode(material).decode('ascii')
-    return f'-----BEGIN CRYPT4GH {kind} KEY-----\n{encoded}\n-----END CRYPT4GH {kind} KEY-----\n'
-
-
-def _pem_lines(text: str) -> list[bytes]:
-    return [line.strip() for line in text.encode().splitlines() if line.strip()]
-
-
 def _private_key(text: str, unlock: Callable[[], str | None]) -> bytes:
     """Read a Crypt4GH private key; the library calls unlock only for an encrypted key."""
-    stream = io.BytesIO(base64.b64decode(b''.join(_pem_lines(text)[1:-1]), validate=True))
+    stream = io.BytesIO(base64.b64decode(''.join(pem_lines(text)[1:-1]), validate=True))
     if stream.read(len(c4gh.MAGIC_WORD)) != c4gh.MAGIC_WORD:
         raise ValueError('Not a Crypt4GH private key')
     return c4gh.parse_private_key(stream, unlock)
@@ -247,11 +239,11 @@ def _private_key(text: str, unlock: Callable[[], str | None]) -> bytes:
 
 def _public_key(text: str) -> bytes:
     """Read a Crypt4GH or OpenSSH ed25519 public key, as crypt4gh.keys.get_public_key does."""
-    lines = _pem_lines(text)
-    if lines and b'CRYPT4GH' in lines[0]:
-        return base64.b64decode(b''.join(lines[1:-1]))
-    if lines and lines[0][:4] == b'ssh-':
-        return ssh.get_public_key(lines[0])
+    lines = pem_lines(text)
+    if lines and 'CRYPT4GH' in lines[0]:
+        return base64.b64decode(''.join(lines[1:-1]))
+    if lines and lines[0].startswith('ssh-'):
+        return ssh.get_public_key(lines[0].encode())
     raise ValueError('Unsupported public key format')
 
 

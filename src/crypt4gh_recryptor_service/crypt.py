@@ -6,11 +6,11 @@ import os
 from pathlib import Path
 import sys
 
-from crypt4gh_recryptor_service.compute_store import ComputeKeypair, KeypairMaterial
 from crypt4gh_recryptor_service.crypt_runner import (DECRYPTION_KEY_UNUSABLE,
                                                      HEADER_UNREADABLE,
                                                      KEYPAIR_MISMATCH)
-from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
+from crypt4gh_recryptor_service.key_text import KeypairMaterial
+from crypt4gh_recryptor_service.keypair_status import KeypairStatus
 from crypt4gh_recryptor_service.secret_sources import passphrase_variables
 from fastapi import HTTPException
 
@@ -92,19 +92,19 @@ async def _run_runner_process(operation: str,
 
 async def crypt4gh_inspect_keypair(private_key_path: Path,
                                    public_key_path: Path,
-                                   passphrase: str | None) -> KeyPairStatus:
+                                   passphrase: str | None) -> KeypairStatus:
     operation = 'inspect-keypair'
     exit_code, _stdout = await _run_runner_process(
         operation, ['--private-key', str(private_key_path), '--public-key', str(public_key_path)],
         passphrase)
     try:
-        return KeyPairStatus(exit_code)
+        return KeypairStatus(exit_code)
     except ValueError:
         raise CryptCommandError(operation, exit_code) from None
 
 
 async def crypt4gh_inspect_key_material(material: KeypairMaterial,
-                                        passphrase: str | None) -> KeyPairStatus:
+                                        passphrase: str | None) -> KeypairStatus:
     """Inspect a key pair that reaches the runner only through its stdin pipe."""
     operation = 'inspect-key-material'
     exit_code, _stdout = await _run_runner_process(operation, [],
@@ -112,7 +112,7 @@ async def crypt4gh_inspect_key_material(material: KeypairMaterial,
                                                    private_key=material.private_key,
                                                    public_key=material.public_key)
     try:
-        return KeyPairStatus(exit_code)
+        return KeypairStatus(exit_code)
     except ValueError:
         raise CryptCommandError(operation, exit_code) from None
 
@@ -143,11 +143,11 @@ async def crypt4gh_recrypt_header(
 
 async def crypt4gh_recrypt_header_with_key_material(
     header: bytes,
-    compute_keypair: ComputeKeypair,
+    compute_keypair: KeypairMaterial,
     encryption_public_key: str,
     decryption_passphrase: str | None = None,
 ) -> bytes:
-    """Recrypt with a compute keypair that reaches the runner only through its stdin pipe."""
+    """Recrypt with a compute key pair that reaches the runner only through its stdin pipe."""
     try:
         return await _run_crypt_runner(
             'recrypt-with-key-material', [],

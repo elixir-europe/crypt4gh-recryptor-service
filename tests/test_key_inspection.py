@@ -13,7 +13,7 @@ from typing import Annotated, Any, Callable, NamedTuple
 import crypt4gh.keys
 from crypt4gh_recryptor_service.crypt import (crypt4gh_inspect_keypair,
                                               CryptCommandError,
-                                              KeyPairStatus)
+                                              KeypairStatus)
 from nacl.public import PrivateKey
 import pytest
 
@@ -73,7 +73,7 @@ MATCHING_PAIRS = {
 }
 
 
-def _inspect(files: KeyFiles, passphrase: str | None) -> KeyPairStatus:
+def _inspect(files: KeyFiles, passphrase: str | None) -> KeypairStatus:
     return asyncio.run(crypt4gh_inspect_keypair(files.private, files.public, passphrase))
 
 
@@ -81,22 +81,22 @@ def _inspect(files: KeyFiles, passphrase: str | None) -> KeyPairStatus:
 def test_encrypted_matching_pair_unlocks_with_the_correct_passphrase(
         tmp_path: Annotated[Path, pytest.fixture], write_pair: PairWriter) -> None:
     files = write_pair(tmp_path, PASSPHRASE)
-    assert _inspect(files, PASSPHRASE) is KeyPairStatus.UNLOCKED_MATCHING
+    assert _inspect(files, PASSPHRASE) is KeypairStatus.UNLOCKED_MATCHING
 
 
 @pytest.mark.parametrize('write_pair', MATCHING_PAIRS.values(), ids=MATCHING_PAIRS.keys())
 def test_encrypted_key_without_a_passphrase_reports_that_one_is_required(
         tmp_path: Annotated[Path, pytest.fixture], write_pair: PairWriter) -> None:
     files = write_pair(tmp_path, PASSPHRASE)
-    assert _inspect(files, None) is KeyPairStatus.PASSPHRASE_REQUIRED
-    assert _inspect(files, '') is KeyPairStatus.PASSPHRASE_REQUIRED
+    assert _inspect(files, None) is KeypairStatus.PASSPHRASE_REQUIRED
+    assert _inspect(files, '') is KeypairStatus.PASSPHRASE_REQUIRED
 
 
 @pytest.mark.parametrize('write_pair', MATCHING_PAIRS.values(), ids=MATCHING_PAIRS.keys())
 def test_encrypted_key_with_a_wrong_passphrase_cannot_be_unlocked(
         tmp_path: Annotated[Path, pytest.fixture], write_pair: PairWriter) -> None:
     files = write_pair(tmp_path, PASSPHRASE)
-    assert _inspect(files, WRONG_PASSPHRASE) is KeyPairStatus.COULD_NOT_UNLOCK
+    assert _inspect(files, WRONG_PASSPHRASE) is KeypairStatus.COULD_NOT_UNLOCK
 
 
 @pytest.mark.parametrize('passphrase', [None, PASSPHRASE])
@@ -105,7 +105,7 @@ def test_unencrypted_key_never_uses_a_passphrase(tmp_path: Annotated[Path, pytes
                                                  write_pair: PairWriter,
                                                  passphrase: str | None) -> None:
     files = write_pair(tmp_path, None)
-    assert _inspect(files, passphrase) is KeyPairStatus.UNENCRYPTED_MATCHING
+    assert _inspect(files, passphrase) is KeypairStatus.UNENCRYPTED_MATCHING
 
 
 def _other_crypt4gh_public(directory: Path) -> Path:
@@ -132,7 +132,7 @@ def test_mismatched_public_key_is_reported_for_every_format_combination(
         encrypted: bool) -> None:
     files = write_pair(tmp_path, PASSPHRASE if encrypted else None)
     mismatched = KeyFiles(files.private, other_public(tmp_path))
-    assert _inspect(mismatched, PASSPHRASE) is KeyPairStatus.MISMATCHED
+    assert _inspect(mismatched, PASSPHRASE) is KeypairStatus.MISMATCHED
 
 
 def _garbage(path: Path) -> None:
@@ -181,7 +181,7 @@ def test_broken_private_key_is_unusable_and_never_reported_as_unencrypted(
     files = _crypt4gh_pair(tmp_path, None)
     files.private.unlink()
     break_key(files.private)
-    assert _inspect(files, passphrase) is KeyPairStatus.UNUSABLE
+    assert _inspect(files, passphrase) is KeypairStatus.UNUSABLE
 
 
 def _short_crypt4gh_public(path: Path) -> None:
@@ -208,7 +208,7 @@ def test_broken_public_key_is_unusable(tmp_path: Annotated[Path, pytest.fixture]
     files = _crypt4gh_pair(tmp_path, PASSPHRASE)
     files.public.unlink()
     break_key(files.public)
-    assert _inspect(files, PASSPHRASE) is KeyPairStatus.UNUSABLE
+    assert _inspect(files, PASSPHRASE) is KeypairStatus.UNUSABLE
 
 
 def test_unexpected_runner_exit_is_a_command_error(
@@ -254,7 +254,7 @@ def test_inspection_keeps_passphrase_and_key_material_private(
     private_hex = crypt4gh.keys.get_private_key(files.private, lambda: PASSPHRASE).hex()
     observed = _observe_exec(monkeypatch)
 
-    assert _inspect(files, PASSPHRASE) is KeyPairStatus.UNLOCKED_MATCHING
+    assert _inspect(files, PASSPHRASE) is KeypairStatus.UNLOCKED_MATCHING
 
     captured = capfd.readouterr()
     secrets = [PASSPHRASE, private_hex, private_hex.upper()]

@@ -9,18 +9,17 @@ import base64
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
 
-from crypt4gh_recryptor_service.compute_store import (canonical_public_key,
-                                                      Claimant,
+from crypt4gh_recryptor_service.compute_store import (Claimant,
                                                       ClaimConflict,
                                                       ComputeStore,
                                                       ComputeStoreUnavailable,
                                                       ExpiredComputeKey,
-                                                      KeypairMaterial,
                                                       KeyPolicy,
-                                                      MAX_ATTEMPTS,
+                                                      MAX_ISSUE_ATTEMPTS,
                                                       record_locator,
                                                       UnknownComputeKey)
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
+from crypt4gh_recryptor_service.key_text import canonical_public_key, KeypairMaterial
 from crypt4gh_recryptor_service.openbao import OpenBaoUnavailable
 from nacl.public import PrivateKey
 import pytest
@@ -444,7 +443,7 @@ async def test_unresolved_uncertainty_is_bounded_and_unavailable(
         store: Annotated[ComputeStore, pytest.fixture],
         kv: Annotated[InMemoryKv, pytest.fixture],
         user_key: Annotated[str, pytest.fixture]) -> None:
-    for _ in range(MAX_ATTEMPTS + 1):
+    for _ in range(MAX_ISSUE_ATTEMPTS + 1):
         kv.fail_next_write('before_commit')
 
     with pytest.raises(ComputeStoreUnavailable):

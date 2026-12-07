@@ -324,7 +324,7 @@ def _untrusted_ca(tls: TlsMaterial) -> Path:
 
 
 @pytest.fixture(scope='module')
-def user_key_pairs(
+def user_keypairs(
     tmp_path_factory: Annotated[pytest.TempPathFactory,
                                 pytest.fixture]) -> Callable[[str], UserKeys]:
     """User key pairs, generated once per passphrase through the real Crypt4GH runner."""
@@ -483,12 +483,12 @@ def user_settings(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         user_state: Annotated[Path, pytest.fixture],
-        user_key_pairs: Annotated[Callable[[str], UserKeys], pytest.fixture],
+        user_keypairs: Annotated[Callable[[str], UserKeys], pytest.fixture],
         user_key_passphrase: Annotated[str, pytest.fixture],
         user_settings_values: Annotated[dict[str, str], pytest.fixture]) -> Iterator[UserSettings]:
     with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, user_settings_values) as loaded:
         user = cast(UserSettings, loaded)
-        private_key, public_key = user_key_pairs(user_key_passphrase)
+        private_key, public_key = user_keypairs(user_key_passphrase)
         make_key_directories(user)
         shutil.copy(private_key, user.keys.private_key_path)
         shutil.copy(public_key, user.keys.public_key_path)

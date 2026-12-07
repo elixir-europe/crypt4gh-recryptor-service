@@ -7,11 +7,12 @@ never contain the passphrase or key material.
 
 from typing import Any
 
-from crypt4gh_recryptor_service.compute_store import KeypairMaterial, KeyValueStore
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair_material,
                                               crypt4gh_inspect_key_material)
-from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
-from crypt4gh_recryptor_service.openbao import (OpenBaoConflict,
+from crypt4gh_recryptor_service.key_text import KeypairMaterial
+from crypt4gh_recryptor_service.keypair_status import KeypairStatus
+from crypt4gh_recryptor_service.openbao import (KeyValueStore,
+                                                OpenBaoConflict,
                                                 OpenBaoUnavailable,
                                                 OpenBaoUncertainWrite)
 
@@ -31,7 +32,7 @@ async def check_compute_passphrase(kv: KeyValueStore, passphrase: str) -> None:
     if stored is None:
         material = await crypt4gh_generate_keypair_material(passphrase, _COMMENT)
         try:
-            await kv.write(CHECK_RECORD_PATH, _record(material), 0)
+            await kv.write(CHECK_RECORD_PATH, _check_record(material), 0)
             return
         except (OpenBaoConflict, OpenBaoUncertainWrite):
             # Another process may have made the record, or this write may have committed.
@@ -59,15 +60,15 @@ async def _confirm(stored: dict[str, Any], passphrase: str) -> None:
     status = await crypt4gh_inspect_key_material(
         KeypairMaterial(public_key=stored['public_key'], private_key=stored['private_key']),
         passphrase)
-    if status == KeyPairStatus.COULD_NOT_UNLOCK:
+    if status == KeypairStatus.COULD_NOT_UNLOCK:
         raise PassphraseCheckFailed(
             'The compute passphrase does not unlock the passphrase check record in OpenBao. '
             'Give the passphrase that compute used before.')
-    if status != KeyPairStatus.UNLOCKED_MATCHING:
+    if status != KeypairStatus.UNLOCKED_MATCHING:
         raise _invalid()
 
 
-def _record(material: KeypairMaterial) -> dict[str, Any]:
+def _check_record(material: KeypairMaterial) -> dict[str, Any]:
     return {
         'schema_version': SCHEMA_VERSION,
         'public_key': material.public_key,

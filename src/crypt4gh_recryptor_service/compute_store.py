@@ -6,33 +6,26 @@ concurrent service processes cannot change an established claim, expose an incom
 lose an issued pair. An unresolved or invalid state fails closed.
 """
 
-import base64
-import binascii
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import re
 import secrets
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Awaitable, Callable
 
-from crypt4gh_recryptor_service.openbao import (OpenBaoConflict,
+from crypt4gh_recryptor_service.key_text import canonical_public_key, is_framed, KeypairMaterial
+from crypt4gh_recryptor_service.openbao import (KeyValueStore,
+                                                OpenBaoConflict,
                                                 OpenBaoUnavailable,
                                                 OpenBaoUncertainWrite,
                                                 VersionedData)
 from crypt4gh_recryptor_service.validators import to_iso
-from nacl.bindings import crypto_kx_server_session_keys
-from nacl.exceptions import CryptoError
-from nacl.public import PrivateKey
 
 SCHEMA_VERSION = 1
 CLAIMS_PATH = 'claims'
-MAX_ATTEMPTS = 5
+MAX_ISSUE_ATTEMPTS = 5
 _LOCATOR = r'[0-9a-f]{64}'
 _PAIR_ID = r'[0-9a-f]{32}'
-_PUBLIC_KEY_BEGIN = '-----BEGIN CRYPT4GH PUBLIC KEY-----'
-_PUBLIC_KEY_END = '-----END CRYPT4GH PUBLIC KEY-----'
-_PRIVATE_KEY_BEGIN = '-----BEGIN CRYPT4GH PRIVATE KEY-----'
-_PRIVATE_KEY_END = '-----END CRYPT4GH PRIVATE KEY-----'
 _RECORD_FIELDS = {'schema_version', 'user_public_key', 'claimant', 'pairs', 'current_pair_id'}
 _PAIR_FIELDS = {'public_key', 'private_key', 'expiration'}
 
@@ -46,7 +39,7 @@ class ComputeStoreUnavailable(Exception):
 
 
 class InvalidRecord(ComputeStoreUnavailable):
-    pass
+    """A stored claim record does not have the expected form. The store does not use it."""
 
 
 class UnknownComputeKey(Exception):
@@ -57,34 +50,8 @@ class ExpiredComputeKey(Exception):
     pass
 
 
-def canonical_public_key(value: str) -> str:
-    lines = [line.strip() for line in value.splitlines() if line.strip()]
-    if len(lines) < 3 or lines[0] != _PUBLIC_KEY_BEGIN or lines[-1] != _PUBLIC_KEY_END:
-        raise ValueError('Invalid Crypt4GH public key')
-    try:
-        material = base64.b64decode(''.join(lines[1:-1]), validate=True)
-    except (ValueError, binascii.Error):
-        raise ValueError('Invalid Crypt4GH public key') from None
-    if len(material) != 32:
-        raise ValueError('Invalid Crypt4GH public key')
-    probe = PrivateKey.generate()
-    try:
-        crypto_kx_server_session_keys(bytes(probe.public_key), bytes(probe), material)
-    except CryptoError:
-        raise ValueError('Invalid Crypt4GH public key') from None
-    encoded = base64.b64encode(material).decode('ascii')
-    return f'{_PUBLIC_KEY_BEGIN}\n{encoded}\n{_PUBLIC_KEY_END}\n'
-
-
 def record_locator(user_public_key: str) -> str:
     return sha256(user_public_key.encode('utf8')).hexdigest()
-
-
-@dataclass(frozen=True)
-class KeypairMaterial:
-    """A generated compute keypair; the private key is encrypted with the service passphrase."""
-    public_key: str
-    private_key: str
 
 
 @dataclass(frozen=True)
@@ -93,6 +60,10 @@ class ComputeKeypair:
     public_key: str
     private_key: str
     expiration: datetime
+
+    @property
+    def material(self) -> KeypairMaterial:
+        return KeypairMaterial(public_key=self.public_key, private_key=self.private_key)
 
 
 @dataclass(frozen=True)
@@ -201,21 +172,12 @@ def _keypair(pair_id: Any, data: Any) -> ComputeKeypair:
     public_key, private_key = data['public_key'], data['private_key']
     if canonical_public_key(public_key) != public_key:
         raise ValueError
-    lines = _non_blank(private_key).strip().splitlines()
-    if len(lines) < 3 or lines[0] != _PRIVATE_KEY_BEGIN or lines[-1] != _PRIVATE_KEY_END:
+    if not is_framed('PRIVATE', _non_blank(private_key)):
         raise ValueError
     expiration = datetime.fromisoformat(_non_blank(data['expiration']))
     if expiration.tzinfo is None:
         raise ValueError
     return ComputeKeypair(pair_id, public_key, private_key, expiration)
-
-
-class KeyValueStore(Protocol):
-    async def read(self, path: str) -> VersionedData | None:
-        ...
-
-    async def write(self, path: str, data: dict[str, Any], cas: int) -> int:
-        ...
 
 
 def _utc_now() -> datetime:
@@ -243,10 +205,10 @@ class ComputeStore:
         """
         locator = record_locator(user_public_key)
         path = f'{CLAIMS_PATH}/{locator}'
-        for _ in range(MAX_ATTEMPTS):
+        for _ in range(MAX_ISSUE_ATTEMPTS):
             stored = await self._read(path)
             if stored is None:
-                await self._try_write(path, ClaimRecord(user_public_key, claimant), cas=0)
+                await self._committed(path, ClaimRecord(user_public_key, claimant), cas=0)
                 continue
             record = ClaimRecord.from_data(stored.data, locator)
             if record.claimant != claimant:
@@ -255,7 +217,7 @@ class ComputeStore:
             if current is not None and self._policy.is_usable(current, self._clock()):
                 return self._issued(locator, record, current)
             candidate = await self._new_keypair()
-            if await self._try_write(path, record.with_current_pair(candidate), stored.version):
+            if await self._committed(path, record.with_current_pair(candidate), stored.version):
                 return self._issued(locator, record, candidate)
         raise ComputeStoreUnavailable
 
@@ -279,7 +241,7 @@ class ComputeStore:
         except OpenBaoUnavailable:
             raise ComputeStoreUnavailable from None
 
-    async def _try_write(self, path: str, record: ClaimRecord, cas: int) -> bool:
+    async def _committed(self, path: str, record: ClaimRecord, cas: int) -> bool:
         """Return True only for a confirmed commit; False when a fresh read must decide."""
         try:
             await self._kv.write(path, record.to_data(), cas)
