@@ -1,6 +1,7 @@
+from dataclasses import dataclass, field
 from typing import Annotated, Any
 
-from crypt4gh_recryptor_service.app import get_private_key_passphrase, service_info
+from crypt4gh_recryptor_service.app import service_info
 from crypt4gh_recryptor_service.compute_auth import IntrospectionClaims, require_compute_token
 from crypt4gh_recryptor_service.compute_store import (Claimant,
                                                       ClaimConflict,
@@ -10,9 +11,8 @@ from crypt4gh_recryptor_service.compute_store import (Claimant,
                                                       IssuedKey,
                                                       UnknownComputeKey)
 from crypt4gh_recryptor_service.config import ServerMode
-from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair_material,
-                                              crypt4gh_recrypt_header_with_key_material)
-from crypt4gh_recryptor_service.key_text import canonical_public_key, KeypairMaterial
+from crypt4gh_recryptor_service.crypt import crypt4gh_recrypt_header_with_key_material
+from crypt4gh_recryptor_service.key_text import canonical_public_key
 from crypt4gh_recryptor_service.models import (ClaimConflictDetail,
                                                ComputeKeyInfoParams,
                                                ComputeKeyInfoResponse,
@@ -27,12 +27,23 @@ public_router = APIRouter()
 internal_router = APIRouter()
 
 
-def get_compute_store(request: Request) -> ComputeStore:
-    return request.state.compute_store
+@dataclass(frozen=True)
+class ComputeKeys:
+    """The compute key store and the passphrase that unlocks its private keys."""
+    store: ComputeStore
+    passphrase: str = field(repr=False)
+
+    async def recrypt(self, issued: IssuedKey, header: bytes, encryption_public_key: str) -> bytes:
+        """Recrypt the header from the issued compute key to the encryption key."""
+        return await crypt4gh_recrypt_header_with_key_material(header,
+                                                               issued.keypair.material,
+                                                               encryption_public_key,
+                                                               self.passphrase)
 
 
-async def generate_compute_keypair(comment: str, passphrase: str) -> KeypairMaterial:
-    return await crypt4gh_generate_keypair_material(passphrase, comment)
+def get_compute_keys(request: Request) -> ComputeKeys:
+    """Request dependency: the compute keys that the listener's lifespan provides."""
+    return request.state.compute_keys
 
 
 @public_router.get('/info')
@@ -43,7 +54,7 @@ async def info() -> InfoResponse:
 @public_router.post('/get_compute_key_info')
 async def get_compute_key_info(
     params: ComputeKeyInfoParams,
-    store: Annotated[ComputeStore, Depends(get_compute_store)],
+    keys: Annotated[ComputeKeys, Depends(get_compute_keys)],
     identity: Annotated[IntrospectionClaims, Depends(require_compute_token)],
 ) -> ComputeKeyInfoResponse:
     try:
@@ -51,7 +62,8 @@ async def get_compute_key_info(
     except ValueError:
         raise HTTPException(status_code=400, detail='Invalid Crypt4GH public key') from None
     try:
-        issued = await store.issue(public_key, Claimant(issuer=identity.iss, subject=identity.sub))
+        issued = await keys.store.issue(public_key,
+                                        Claimant(issuer=identity.iss, subject=identity.sub))
     except ClaimConflict:
         raise HTTPException(status_code=409, detail=ClaimConflictDetail().model_dump()) from None
     except ComputeStoreUnavailable:
@@ -63,11 +75,10 @@ async def get_compute_key_info(
 @internal_router.post('/recrypt_header_to_job_key')
 async def recrypt_header_to_job_key(
     params: ComputeRecryptHeaderToJobKeyParams,
-    store: Annotated[ComputeStore, Depends(get_compute_store)],
-    passphrase: Annotated[str | None, Depends(get_private_key_passphrase)],
+    keys: Annotated[ComputeKeys, Depends(get_compute_keys)],
 ) -> ComputeRecryptHeaderToJobKeyResponse:
-    issued = await _resolve_or_raise(store, params.compute_keypair_id)
-    header = await _recrypt(issued, params.header, params.job_public_key, passphrase)
+    issued = await _resolve_or_raise(keys.store, params.compute_keypair_id)
+    header = await keys.recrypt(issued, params.header, params.job_public_key)
     return ComputeRecryptHeaderToJobKeyResponse(
         crypt4gh_header=header,
         crypt4gh_compute_public_key=issued.keypair.public_key,
@@ -77,11 +88,10 @@ async def recrypt_header_to_job_key(
 @internal_router.post('/recrypt_header_to_user_key')
 async def recrypt_header_to_user_key(
     params: ComputeRecryptHeaderToUserKeyParams,
-    store: Annotated[ComputeStore, Depends(get_compute_store)],
-    passphrase: Annotated[str | None, Depends(get_private_key_passphrase)],
+    keys: Annotated[ComputeKeys, Depends(get_compute_keys)],
 ) -> ComputeRecryptHeaderToUserKeyResponse:
-    issued = await _resolve_or_raise(store, params.compute_keypair_id)
-    header = await _recrypt(issued, params.header, issued.user_public_key, passphrase)
+    issued = await _resolve_or_raise(keys.store, params.compute_keypair_id)
+    header = await keys.recrypt(issued, params.header, issued.user_public_key)
     return ComputeRecryptHeaderToUserKeyResponse(crypt4gh_header=header, **_key_info_fields(issued))
 
 
@@ -102,17 +112,6 @@ async def _resolve_or_raise(store: ComputeStore, key_id: str) -> IssuedKey:
         raise HTTPException(status_code=410, detail='Expired crypt4gh_compute_keypair_id') from None
     except ComputeStoreUnavailable:
         raise _store_unavailable() from None
-
-
-async def _recrypt(issued: IssuedKey,
-                   header: bytes,
-                   encryption_public_key: str,
-                   passphrase: str | None) -> bytes:
-    """Recrypt the header from the compute key to the encryption key."""
-    return await crypt4gh_recrypt_header_with_key_material(header,
-                                                           issued.keypair.material,
-                                                           encryption_public_key,
-                                                           passphrase)
 
 
 def _store_unavailable() -> HTTPException:

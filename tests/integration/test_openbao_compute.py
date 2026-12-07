@@ -173,7 +173,7 @@ def _startup_error(tmp_path: Path,
     with loaded_settings(tmp_path, ServerMode.COMPUTE, monkeypatch, values) as settings:
 
         async def start() -> None:
-            async with compute_servers(cast(ComputeSettings, settings), PASSPHRASE):
+            async with compute_servers(cast(ComputeSettings, settings), PASSPHRASE, lambda: None):
                 pytest.fail('compute started without the Keycloak client secret')
 
         with pytest.raises(ComputeStartupError) as error:
@@ -195,7 +195,7 @@ def test_restart_with_another_passphrase_stops_and_keeps_the_check_record(
     with loaded_settings(tmp_path, ServerMode.COMPUTE, monkeypatch, values) as settings:
 
         async def start(passphrase: str) -> None:
-            async with compute_servers(cast(ComputeSettings, settings), passphrase):
+            async with compute_servers(cast(ComputeSettings, settings), passphrase, lambda: None):
                 pass
 
         asyncio.run(start(first_passphrase))

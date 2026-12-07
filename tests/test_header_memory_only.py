@@ -33,7 +33,8 @@ import crypt4gh_recryptor_service.compute as compute_module
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
 from crypt4gh_recryptor_service.config import ServerMode, setup_files
-from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
+from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair,
+                                              crypt4gh_generate_keypair_material)
 from crypt4gh_recryptor_service.secret_sources import configured_passphrase, passphrase_variable
 from crypt4gh_recryptor_service.user_server import create_service
 from fastapi import FastAPI
@@ -226,13 +227,13 @@ def compute(exposure: Annotated[ExposureMonitor, pytest.fixture],
     store = ComputeStore(
         InMemoryKv(),
         KeyPolicy('cnk:', lifetime=timedelta(days=7), minimum_remaining=timedelta(seconds=60)),
-        partial(compute_module.generate_compute_keypair, 'test', startup_passphrase))
+        partial(crypt4gh_generate_keypair_material, startup_passphrase, 'test'))
+    keys = compute_module.ComputeKeys(store, startup_passphrase)
     public_app, internal_app = FastAPI(), FastAPI()
     public_app.include_router(compute_module.public_router)
     internal_app.include_router(compute_module.internal_router)
     for app in (public_app, internal_app):
-        app.dependency_overrides[compute_module.get_compute_store] = lambda: store
-        app.state.private_key_passphrase = startup_passphrase
+        app.dependency_overrides[compute_module.get_compute_keys] = lambda: keys
     # Authentication is covered in test_compute_auth; this module covers header handling.
     public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(
         iss='https://realm.test', sub='user-a')

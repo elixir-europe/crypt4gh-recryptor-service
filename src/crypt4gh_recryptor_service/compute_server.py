@@ -1,18 +1,17 @@
 """Serve the public and the internal (Pulsar) compute listeners from one process."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, AsyncExitStack
 from functools import partial
 import ssl
-from typing import AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable
 
 from crypt4gh_recryptor_service.app import create_app, report_malformed_headers
-from crypt4gh_recryptor_service.compute import (generate_compute_keypair,
-                                                internal_router,
-                                                public_router)
+from crypt4gh_recryptor_service.compute import ComputeKeys, internal_router, public_router
 from crypt4gh_recryptor_service.compute_auth import KeycloakIntrospector
 from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
 from crypt4gh_recryptor_service.config import ComputeKeycloakSettings, ComputeSettings
+from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair_material
 from crypt4gh_recryptor_service.openbao import OpenBaoKv, OpenBaoUnavailable
 from crypt4gh_recryptor_service.passphrase_check import (check_compute_passphrase,
                                                          PassphraseCheckFailed)
@@ -40,71 +39,69 @@ class ComputeStartupError(Exception):
     pass
 
 
-def _public_lifespan(keycloak: ComputeKeycloakSettings,
-                     client_secret: SecretStr,
-                     store: ComputeStore) -> Lifespan[FastAPI]:
+ConnectIntrospector = Callable[[], AbstractAsyncContextManager[KeycloakIntrospector]]
+
+
+def _lifespan(keys: ComputeKeys,
+              connect_introspector: ConnectIntrospector | None = None) -> Lifespan[FastAPI]:
+    """Give the requests of a listener the compute keys and, for the public listener, a token
+    introspector."""
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[dict]:
-        async with KeycloakIntrospector.connect(keycloak, client_secret) as introspector:
-            yield {'keycloak_introspector': introspector, 'compute_store': store}
+        async with AsyncExitStack() as stack:
+            state: dict[str, object] = {'compute_keys': keys}
+            if connect_introspector is not None:
+                state['keycloak_introspector'] = await stack.enter_async_context(
+                    connect_introspector())
+            yield state
 
     return lifespan
 
 
-def _internal_lifespan(store: ComputeStore) -> Lifespan[FastAPI]:
-    @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[dict]:
-        yield {'compute_store': store}
-
-    return lifespan
-
-
-def _public_app(keycloak: ComputeKeycloakSettings,
-                client_secret: SecretStr,
-                store: ComputeStore,
-                passphrase: str) -> FastAPI:
-    app = create_app(lifespan=_public_lifespan(keycloak, client_secret, store))
-    app.state.private_key_passphrase = passphrase
+def _public_app(keycloak: ComputeKeycloakSettings, client_secret: SecretStr,
+                keys: ComputeKeys) -> FastAPI:
+    app = create_app(
+        lifespan=_lifespan(keys, partial(KeycloakIntrospector.connect, keycloak, client_secret)))
     app.include_router(public_router)
     return app
 
 
-def _internal_app(store: ComputeStore, passphrase: str) -> FastAPI:
-    app = FastAPI(
-        docs_url=None, redoc_url=None, openapi_url=None, lifespan=_internal_lifespan(store))
-    app.state.private_key_passphrase = passphrase
+def _internal_app(keys: ComputeKeys) -> FastAPI:
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan(keys))
     report_malformed_headers(app)
     app.include_router(internal_router)
     return app
 
 
-def _public_server(settings: ComputeSettings,
-                   client_secret: SecretStr,
-                   store: ComputeStore,
-                   passphrase: str) -> uvicorn.Server:
+def _server(app: FastAPI, settings: ComputeSettings, host: str, port: int,
+            **tls: Any) -> uvicorn.Server:
+    """A listener with the service certificate. Other TLS options come as keyword arguments."""
     return uvicorn.Server(
         uvicorn.Config(
-            _public_app(settings.keycloak, client_secret, store, passphrase),
-            host=settings.host,
-            port=settings.port,
+            app,
+            host=host,
+            port=port,
             ssl_certfile=settings.cert_path,
             ssl_keyfile=settings.key_path,
-        ))
+            **tls))
 
 
-def _internal_server(settings: ComputeSettings, store: ComputeStore,
-                     passphrase: str) -> uvicorn.Server:
-    return uvicorn.Server(
-        uvicorn.Config(
-            _internal_app(store, passphrase),
-            host=settings.pulsar.host,
-            port=settings.pulsar.port,
-            ssl_certfile=settings.cert_path,
-            ssl_keyfile=settings.key_path,
-            ssl_cert_reqs=ssl.CERT_REQUIRED,
-            ssl_context_factory=partial(_trust_pinned_certificate_only,
-                                        settings.pulsar.client_certificate),
-        ))
+def _public_server(settings: ComputeSettings, client_secret: SecretStr,
+                   keys: ComputeKeys) -> uvicorn.Server:
+    return _server(
+        _public_app(settings.keycloak, client_secret, keys), settings, settings.host, settings.port)
+
+
+def _internal_server(settings: ComputeSettings, keys: ComputeKeys) -> uvicorn.Server:
+    """The Pulsar listener: it accepts only the pinned client certificate."""
+    return _server(
+        _internal_app(keys),
+        settings,
+        settings.pulsar.host,
+        settings.pulsar.port,
+        ssl_cert_reqs=ssl.CERT_REQUIRED,
+        ssl_context_factory=partial(_trust_pinned_certificate_only,
+                                    settings.pulsar.client_certificate))
 
 
 def _key_policy(settings: ComputeSettings) -> KeyPolicy:
@@ -128,18 +125,12 @@ def _require_tls_files(settings: ComputeSettings) -> None:
         raise ComputeStartupError(f'TLS files are missing after TLS setup: {", ".join(missing)}')
 
 
-def _no_tls_setup() -> None:
-    pass
-
-
 TlsSetup = Callable[[], object]
 
 
 @asynccontextmanager
-async def compute_servers(
-        settings: ComputeSettings,
-        passphrase: str,
-        prepare_tls: TlsSetup = _no_tls_setup) -> AsyncIterator[list[uvicorn.Server]]:
+async def compute_servers(settings: ComputeSettings, passphrase: str,
+                          prepare_tls: TlsSetup) -> AsyncIterator[list[uvicorn.Server]]:
     """Check OpenBao, then set up TLS and build both servers.
 
     OpenBao must supply the Keycloak client secret, and the passphrase must unlock the passphrase
@@ -155,18 +146,14 @@ async def compute_servers(
             raise ComputeStartupError(str(error)) from None
         prepare_tls()
         _require_tls_files(settings)
-        store = ComputeStore(kv,
-                             _key_policy(settings),
-                             partial(generate_compute_keypair, settings.keys.comment, passphrase))
-        yield [
-            _public_server(settings, client_secret, store, passphrase),
-            _internal_server(settings, store, passphrase)
-        ]
+        generate_keypair = partial(crypt4gh_generate_keypair_material,
+                                   passphrase,
+                                   settings.keys.comment)
+        keys = ComputeKeys(ComputeStore(kv, _key_policy(settings), generate_keypair), passphrase)
+        yield [_public_server(settings, client_secret, keys), _internal_server(settings, keys)]
 
 
-async def serve(settings: ComputeSettings,
-                passphrase: str,
-                prepare_tls: TlsSetup = _no_tls_setup) -> None:
+async def serve(settings: ComputeSettings, passphrase: str, prepare_tls: TlsSetup) -> None:
     async with compute_servers(settings, passphrase, prepare_tls) as servers:
         await serve_until_either_stops(servers)
 

@@ -137,7 +137,7 @@ async def crypt4gh_recrypt_header(header: bytes,
 async def crypt4gh_recrypt_header_with_key_material(header: bytes,
                                                     compute_keypair: KeypairMaterial,
                                                     encryption_public_key: str,
-                                                    passphrase: str | None) -> bytes:
+                                                    passphrase: str) -> bytes:
     """Recrypt with a compute key pair that reaches the runner only through its stdin pipe."""
     given = RecryptWithKeyMaterialInput(
         passphrase=passphrase,

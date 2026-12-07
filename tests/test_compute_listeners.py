@@ -470,18 +470,19 @@ def test_renewed_openbao_token_is_used_without_a_restart(
 def test_failed_compute_generation_does_not_release_a_confirmed_claim(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
-    from crypt4gh_recryptor_service import compute
+    from crypt4gh_recryptor_service import crypt
     compute_listeners.keycloak.subjects['token-b'] = 'user-b'
     key = PrivateKey.generate()
-    generate = compute.crypt4gh_generate_keypair_material
+    run_runner = crypt._run_crypt_runner
 
+    # The generator is bound at startup. During a key issue, only key generation runs the runner.
     async def fail_generation(*args: object, **kwargs: object) -> None:
         raise RuntimeError('synthetic generation failure')
 
-    monkeypatch.setattr(compute, 'crypt4gh_generate_keypair_material', fail_generation)
+    monkeypatch.setattr(crypt, '_run_crypt_runner', fail_generation)
     failed = compute_listeners.request_compute_key(key)
     assert failed.status_code >= 500
-    monkeypatch.setattr(compute, 'crypt4gh_generate_keypair_material', generate)
+    monkeypatch.setattr(crypt, '_run_crypt_runner', run_runner)
     denied = compute_listeners.request_compute_key(key, headers={'Authorization': 'Bearer token-b'})
     assert denied.status_code == 409
     assert 'crypt4gh_compute_public_key' not in denied.text

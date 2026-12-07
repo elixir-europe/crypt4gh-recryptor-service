@@ -264,12 +264,32 @@ The user approved this plan and the recommendations of all five open questions o
 - Refactor checkpoint: the suite was green after the strict decoding (706 passed) and after the
   structural changes (706 passed).
 
+### Slice 5
+
+- `ComputeKeys` in `compute.py` holds the store and the passphrase (`repr=False`), and recrypts
+  with an issued key. The listener lifespans give it to requests; the routes use one dependency,
+  `get_compute_keys`. `get_compute_store` is gone, and the compute apps no longer put the
+  passphrase in `app.state`. The compute passphrase type is `str`, also in
+  `crypt4gh_recrypt_header_with_key_material`.
+- `compute_server.py` has one `_lifespan` (the public listener adds a token introspector) and
+  one `_server` builder for both listeners. It builds the key generator with
+  `crypt4gh_generate_keypair_material`; `generate_compute_keypair` in `compute.py` is gone.
+  `prepare_tls` is a required argument; the test harness and the real-OpenBao tests pass a
+  function that does nothing, because their settings name existing TLS files.
+- Test first: "the internal app recrypts without a passphrase in its state" builds the app with
+  the production factory. It failed before the change, because `ComputeKeys` did not exist (the
+  old internal app took the passphrase from its state).
+- `test_failed_compute_generation_does_not_release_a_confirmed_claim` patched a name in
+  `compute.py`. The generator is now bound at startup, so the test makes the runner call fail.
+- Refactor checkpoint: the suite was green before (706 passed) and after (707 passed). The
+  listener tests and the real-OpenBao suite (15 tests) passed.
+
 ## Progress
 
 - [x] 1. Layering and names
 - [x] 2. Stored records and the OpenBao client
 - [x] 3. Runner boundary and user-mode recryption
 - [x] 4. HTTP API models
-- [ ] 5. Compute wiring
+- [x] 5. Compute wiring
 - [ ] 6. Tests
 - [ ] 7. Type checking

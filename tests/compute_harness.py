@@ -76,7 +76,8 @@ def serving_compute(settings: ComputeSettings, passphrase: str = PASSPHRASE) -> 
     servers: list[uvicorn.Server] = []
 
     async def serve() -> None:
-        async with compute_server.compute_servers(settings, passphrase) as created:
+        # The test settings name existing TLS files, so TLS setup does nothing.
+        async with compute_server.compute_servers(settings, passphrase, lambda: None) as created:
             servers.extend(created)
             await compute_server.serve_until_either_stops(created)
 

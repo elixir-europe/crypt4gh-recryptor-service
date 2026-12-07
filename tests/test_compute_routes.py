@@ -16,10 +16,16 @@ from typing import Annotated, Any, Iterator, NamedTuple, NoReturn
 
 import crypt4gh.keys
 import crypt4gh_recryptor_service.compute as compute_module
-from crypt4gh_recryptor_service.app import get_private_key_passphrase, report_malformed_headers
+from crypt4gh_recryptor_service.app import report_malformed_headers
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
-from crypt4gh_recryptor_service.compute_store import (ComputeStore, KeyPolicy, record_locator)
+from crypt4gh_recryptor_service import compute_server
+from crypt4gh_recryptor_service.compute import ComputeKeys
+from crypt4gh_recryptor_service.compute_store import (Claimant,
+                                                      ComputeStore,
+                                                      KeyPolicy,
+                                                      record_locator)
 from crypt4gh_recryptor_service.config import ServerMode, setup_files, VERSION
+from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair_material
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
 from crypt4gh_recryptor_service.key_text import KeypairMaterial
 from crypt4gh_recryptor_service.secret_sources import (passphrase_variable,
@@ -90,8 +96,8 @@ def client(tmp_path: Annotated[Path, pytest.fixture],
     report_malformed_headers(internal_app)
     internal_app.include_router(compute_module.internal_router)
     for app in (public_app, internal_app):
-        app.dependency_overrides[compute_module.get_compute_store] = lambda: store
-        app.dependency_overrides[get_private_key_passphrase] = lambda: PASSPHRASE
+        app.dependency_overrides[
+            compute_module.get_compute_keys] = lambda: ComputeKeys(store, PASSPHRASE)
     public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(
         iss='https://realm.test', sub='user-a')
 
@@ -122,7 +128,7 @@ def recryptions(client: Annotated['ComputeClients', pytest.fixture],
     async def record_recryption(header: bytes,
                                 compute_keypair: KeypairMaterial,
                                 encryption_public_key: str,
-                                passphrase: str | None) -> bytes:
+                                passphrase: str) -> bytes:
         assert _local_files(client.working_dir) == before
         assert passphrase == PASSPHRASE
         calls.append((header, compute_keypair, encryption_public_key))
@@ -144,6 +150,28 @@ def _job_request(key_id: str, job_public_key: str, header: str = VALID_HEADER) -
 
 def _user_request(key_id: str, header: str = VALID_HEADER) -> dict:
     return {'crypt4gh_header': header, 'crypt4gh_compute_keypair_id': key_id}
+
+
+def test_internal_app_recrypts_without_a_passphrase_in_its_state() -> None:
+    # The passphrase comes with the compute keys, not from the application state.
+    keys = ComputeKeys(ComputeStore(InMemoryKv(), POLICY, _generate_in_process), PASSPHRASE)
+    user_key = PrivateKey.generate()
+    issued = asyncio.run(
+        keys.store.issue(
+            public_key_pem(user_key), Claimant(issuer='https://issuer.test', subject='user')))
+    session_key = os.urandom(32)
+    app = compute_server._internal_app(keys)
+
+    assert not hasattr(app.state, 'private_key_passphrase')
+    with TestClient(app) as test_client:
+        response = test_client.post(
+            '/recrypt_header_to_user_key',
+            json=_user_request(
+                issued.key_id,
+                header_for(public_key_from_pem(issued.keypair.public_key), session_key)))
+
+    assert response.status_code == 200
+    assert session_keys(response.json()['crypt4gh_header'], user_key) == [session_key]
 
 
 def _local_files(working_dir: Path) -> list[Path]:
@@ -511,11 +539,11 @@ def test_real_compute_keys_work_with_an_unattended_passphrase_source(
     passphrase = require_compute_passphrase(passphrase_file).value
     store = ComputeStore(client.kv,
                          POLICY,
-                         partial(compute_module.generate_compute_keypair, 'test', passphrase),
+                         partial(crypt4gh_generate_keypair_material, passphrase, 'test'),
                          client.clock)
     for test_client in (client.public, client.internal):
-        test_client.app.dependency_overrides[compute_module.get_compute_store] = lambda: store
-        test_client.app.dependency_overrides[get_private_key_passphrase] = lambda: passphrase
+        test_client.app.dependency_overrides[
+            compute_module.get_compute_keys] = lambda: ComputeKeys(store, passphrase)
     user, job, session_key = PrivateKey.generate(), PrivateKey.generate(), os.urandom(32)
 
     key_info = client.issue(public_key_pem(user))
