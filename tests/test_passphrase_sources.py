@@ -9,12 +9,13 @@ import os
 from pathlib import Path
 from typing import Annotated
 
-from crypt4gh_recryptor_service.config import ServerMode
+from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode, UserSettings
 from crypt4gh_recryptor_service.legacy_secrets import LegacySecretError, reject_legacy_passphrases
 from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
                                                    PassphraseSource,
                                                    PassphraseSourceError,
                                                    require_compute_passphrase)
+from pydantic import ValidationError
 import pytest
 import yaml
 
@@ -282,6 +283,26 @@ def test_configuration_without_a_stored_passphrase_is_accepted(tmp_path: Annotat
     _write_yaml(tmp_path, mode, {'private_key_passphrase_file': '/run/secrets/passphrase'})
     (tmp_path / '.env').write_text('C4GH_RECRYPTOR_DEV_MODE=true\n')
     reject_legacy_passphrases(mode)
+
+
+SETTINGS_CLASSES = {ServerMode.USER: UserSettings, ServerMode.COMPUTE: ComputeSettings}
+
+
+@pytest.mark.parametrize('stored_in', ['yaml', 'dotenv'])
+@pytest.mark.parametrize('mode', MODES)
+def test_settings_load_with_a_stored_passphrase_fails_without_revealing_it(
+        tmp_path: Annotated[Path, pytest.fixture], mode: ServerMode, stored_in: str) -> None:
+    # Code that loads settings before the legacy check, such as an import of the user app.
+    if stored_in == 'yaml':
+        _write_yaml(tmp_path, mode, {'private_key_passphrase': SECRET})
+    else:
+        (tmp_path / '.env').write_text(f'{PASSPHRASE_VARIABLE}={SECRET}\n')
+
+    # The error type depends on the source; only its message matters here.
+    with pytest.raises((ValidationError, AttributeError)) as excinfo:
+        SETTINGS_CLASSES[mode]()
+
+    assert SECRET not in str(excinfo.value)
 
 
 # The real commands

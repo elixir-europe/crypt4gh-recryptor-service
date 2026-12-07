@@ -73,6 +73,8 @@ class Settings(BaseSettings):
         env_prefix=ENV_PREFIX,
         use_enum_values=True,
         validate_assignment=True,
+        # A validation error must not show a value, which can be a secret.
+        hide_input_in_errors=True,
     )
 
     _environ_vars: dict[str, Any] = {}
