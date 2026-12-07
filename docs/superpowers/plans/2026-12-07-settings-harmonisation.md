@@ -26,10 +26,10 @@ and the field: for example, `keycloak.client_id` in user mode is
 | `host` | `host` | |
 | `port` | `port` | |
 | `allowed_origins` | `allowed_origins` | |
-| `user_private_key` | `private_key_file` | Now has an effect. Relative to `user_keys/`. |
-| `user_public_key` | `public_key_file` | Now has an effect. Relative to `user_keys/`. |
-| `private_key_comment` | `private_key_comment` | |
-| `private_key_passphrase_file` | `private_key_passphrase_file` | |
+| `user_private_key` | `keys.private_key_file` | Now has an effect. Relative to `user_keys/`. |
+| `user_public_key` | `keys.public_key_file` | Now has an effect. Relative to `user_keys/`. |
+| `private_key_comment` | `keys.comment` | |
+| `private_key_passphrase_file` | `keys.passphrase_file` | |
 | `keycloak_issuer` | `keycloak.issuer` | Required. |
 | `keycloak_client_id` | `keycloak.client_id` | Required. |
 | `keycloak_callback_url` | `keycloak.callback_url` | |
@@ -47,8 +47,8 @@ and the field: for example, `keycloak.client_id` in user mode is
 | --- | --- | --- |
 | `host` | `host` | |
 | `port` | `port` | Must differ from `pulsar.port`. |
-| `private_key_comment` | `private_key_comment` | |
-| `private_key_passphrase_file` | `private_key_passphrase_file` | |
+| `private_key_comment` | `keys.comment` | |
+| `private_key_passphrase_file` | `keys.passphrase_file` | |
 | `compute_key_id_prefix` | `keys.id_prefix` | |
 | `compute_key_expiration_delta_secs` | `keys.lifetime_secs` | |
 | `compute_key_min_expiration_delta_req` | `keys.min_remaining_secs` | |
@@ -78,6 +78,12 @@ and the field: for example, `keycloak.client_id` in user mode is
 | `DEFAULT_WORKING_DIR_USER` (`.env` only) | `C4GH_RECRYPTOR_USER_WORKING_DIR` (environment or `.env`) |
 | `DEFAULT_WORKING_DIR_COMPUTE` (`.env` only) | `C4GH_RECRYPTOR_COMPUTE_WORKING_DIR` (environment or `.env`) |
 
+The passphrase variables keep `PRIVATE_KEY_` and do not move under `KEYS_`: a variable that
+starts with a section name would go into that section and be refused as an unknown field (naming
+rule 4 in the design).
+
+The user decided on 2026-12-07 to put the key settings of both modes in a `keys` section.
+
 ## Constraints
 
 - Follow TDD for each slice: red, verify red, green, verify green, refactor checkpoint, verify
@@ -104,7 +110,7 @@ the same slice, because the old names stop working at once.
 
 Tests:
 
-- The three naming rules hold for both modes (unit test over the models).
+- The four naming rules hold for both modes (unit test over the models).
 - Nested environment names reach their fields in both modes.
 - Strict names: an undeclared key in YAML; an undeclared or wrongly spelled `C4GH_RECRYPTOR_*`
   variable; an undeclared `.env` entry with or without the prefix; each stops the settings load

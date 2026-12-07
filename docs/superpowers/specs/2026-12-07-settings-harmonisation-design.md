@@ -103,6 +103,9 @@ and a flat `PRIVATE_KEY_PASSPHRASE_FILE` still works. This needs three naming ru
 1. Only one nesting level: sections hold fields, not other sections.
 2. Section names have no underscore.
 3. No top-level field name starts with a section name followed by `_`.
+4. No variable that is not a setting (a secret or the working directory) starts with the mode
+   prefix, a section name and `_`. Otherwise the environment source puts it into that section,
+   where it is an unknown field.
 
 A unit test over the settings models enforces these rules.
 
@@ -119,9 +122,9 @@ frozen). The settings class has its real types and required fields.
 | --- | --- | --- |
 | `host`, `port` | top level | host text, port 1–65535; defaults as today |
 | `allowed_origins` | top level | list of exact origins; default empty |
-| `private_key_file`, `public_key_file` | top level | paths; relative paths are relative to `user_keys/`; defaults `user_key.priv` and `user_key.pub` |
-| `private_key_comment` | top level | text; default as today |
-| `private_key_passphrase_file` | top level | optional path to a secret file (see [Secrets](#secrets)) |
+| `private_key_file`, `public_key_file` | `keys` | paths; relative paths are relative to `user_keys/`; defaults `user_key.priv` and `user_key.pub` |
+| `comment` | `keys` | text; default as today |
+| `passphrase_file` | `keys` | optional path to a secret file (see [Secrets](#secrets)) |
 | `issuer`, `client_id`, `callback_url`, `ca` | `keycloak` | HTTPS URL without credentials (required); non-empty text (required); HTTPS callback URL with the supported path (default as today); optional existing file |
 | `host`, `port`, `ca` | `compute` | the compute service address; optional existing file |
 | `certfile`, `keyfile` | `tls` | file name templates with `{host}`; defaults as today |
@@ -131,11 +134,13 @@ frozen). The settings class has its real types and required fields.
 | Name | Section | Type and presence |
 | --- | --- | --- |
 | `host`, `port` | top level | as in user mode; the ports of the two listeners must differ |
-| `private_key_comment`, `private_key_passphrase_file` | top level | as in user mode |
+| `comment`, `passphrase_file` | `keys` | as in user mode |
 | `introspection_url`, `ca`, `issuer`, `audience`, `client_id` | `keycloak` | HTTPS URL without credentials; optional existing file; non-empty text (all others required) |
 | `host`, `port`, `client_certificate` | `pulsar` | host text; required port; required pinned client certificate file |
 | `address`, `ca`, `token_file`, `mount`, `path_prefix` | `openbao` | HTTPS URL without credentials; optional existing file; existing file; path segments (all required except `ca`) |
 | `id_prefix`, `lifetime_secs`, `min_remaining_secs` | `keys` | compute key ID prefix and lifetimes; defaults as today |
+
+The user decided on 2026-12-07 to put the key settings of both modes in a `keys` section.
 | `certfile`, `keyfile` | `tls` | as in user mode |
 
 The settings no longer contain `dev_mode`, `use_https`, `server_mode`, `keycloak_client_secret`,
@@ -208,7 +213,7 @@ settings, because it decides where the YAML file is. It is not a YAML setting, s
 ### Secrets
 
 A secret is never a setting value. Settings can only point to a secret, for example
-`private_key_passphrase_file` or `openbao.token_file`. One module defines the secret sources:
+`keys.passphrase_file` or `openbao.token_file`. One module defines the secret sources:
 
 | Source | Behavior |
 | --- | --- |
@@ -221,7 +226,7 @@ Each secret has a fixed chain of sources:
 
 | Secret | Chain |
 | --- | --- |
-| Private key passphrase | `C4GH_RECRYPTOR_<MODE>_PRIVATE_KEY_PASSPHRASE`, then the file that `private_key_passphrase_file` names, then (user mode only) the terminal |
+| Private key passphrase | `C4GH_RECRYPTOR_<MODE>_PRIVATE_KEY_PASSPHRASE`, then the file that `keys.passphrase_file` names, then (user mode only) the terminal |
 | Keycloak client secret (compute) | OpenBao record `keycloak`, field `client_secret` |
 | OpenBao service token (compute) | The file that `openbao.token_file` names, read again for each request |
 
