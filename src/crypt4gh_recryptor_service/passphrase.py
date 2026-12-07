@@ -97,7 +97,12 @@ async def get_private_key_passphrase(request: Request) -> str | None:
 
     Asynchronous, so that FastAPI does not move this attribute read to a worker thread.
     """
-    return request.app.state.private_key_passphrase
+    try:
+        return request.app.state.private_key_passphrase
+    except AttributeError:
+        raise RuntimeError(
+            'The application has no private key passphrase from startup. Start the service with '
+            'the crypt4gh-recryptor-service command, not by serving the app directly.') from None
 
 
 def _read_passphrase_file(path: Path) -> str:

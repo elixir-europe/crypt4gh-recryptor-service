@@ -12,9 +12,12 @@ from typing import Annotated
 from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode, UserSettings
 from crypt4gh_recryptor_service.legacy_secrets import LegacySecretError, reject_legacy_passphrases
 from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
+                                                   get_private_key_passphrase,
                                                    PassphraseSource,
                                                    PassphraseSourceError,
                                                    require_compute_passphrase)
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
 import pytest
 import yaml
 
@@ -217,6 +220,21 @@ def test_passphrase_is_hidden_in_its_representation_and_report(
     assert SECRET not in repr(passphrase) and SECRET not in str(passphrase)
     assert PASSPHRASE_VARIABLE in passphrase.report()
     assert SECRET not in passphrase.report()
+
+
+def test_an_app_without_a_startup_passphrase_names_the_cause() -> None:
+    # For example user:app served directly by uvicorn, without the service command.
+    app = FastAPI()
+
+    @app.get('/needs-passphrase')
+    async def needs_passphrase(
+            passphrase: Annotated[str | None, Depends(get_private_key_passphrase)]) -> None:
+        pass
+
+    with pytest.raises(RuntimeError) as excinfo:
+        TestClient(app).get('/needs-passphrase')
+
+    assert 'crypt4gh-recryptor-service' in str(excinfo.value)
 
 
 def test_passphrase_variable_in_dotenv_is_not_a_source(
