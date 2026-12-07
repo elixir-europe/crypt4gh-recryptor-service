@@ -12,7 +12,7 @@ from crypt4gh_recryptor_service.config import (ComputeSettings,
 from crypt4gh_recryptor_service.legacy_secrets import LegacySecretError, reject_legacy_passphrases
 from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
                                                    PassphraseSourceError,
-                                                   require_configured_passphrase)
+                                                   require_compute_passphrase)
 from crypt4gh_recryptor_service.terminal import ControllingTerminal
 from crypt4gh_recryptor_service.user_keys import prepare_user_keys, UserKeys, UserKeyStartupError
 from crypt4gh_recryptor_service.util import run_in_subprocess
@@ -29,7 +29,7 @@ def _fail(message: str) -> NoReturn:
 
 def _compute_passphrase(passphrase_file: str) -> str:
     try:
-        passphrase = require_configured_passphrase(passphrase_file)
+        passphrase = require_compute_passphrase(passphrase_file)
     except PassphraseSourceError as error:
         _fail(f'{error} Compute mode does not ask for the passphrase.')
     typer.echo(passphrase.report())

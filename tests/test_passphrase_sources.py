@@ -14,7 +14,7 @@ from crypt4gh_recryptor_service.legacy_secrets import LegacySecretError, reject_
 from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
                                                    PassphraseSource,
                                                    PassphraseSourceError,
-                                                   require_configured_passphrase)
+                                                   require_compute_passphrase)
 import pytest
 import yaml
 
@@ -92,10 +92,35 @@ def test_compute_entry_point_removes_the_environment_variable(
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     monkeypatch.setenv(PASSPHRASE_VARIABLE, 'from-environment')
 
-    passphrase = require_configured_passphrase('')
+    passphrase = require_compute_passphrase('')
 
     assert passphrase.value == 'from-environment'
     assert PASSPHRASE_VARIABLE not in os.environ
+
+
+def _empty_environment_variable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    monkeypatch.setenv(PASSPHRASE_VARIABLE, '')
+    return ''
+
+
+def _empty_passphrase_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    passphrase_file = tmp_path / 'passphrase'
+    passphrase_file.write_text('\n')
+    return str(passphrase_file)
+
+
+@pytest.mark.parametrize(
+    'configure', [_empty_environment_variable, _empty_passphrase_file], ids=['environment', 'file'])
+def test_compute_refuses_an_empty_passphrase(tmp_path: Annotated[Path, pytest.fixture],
+                                             monkeypatch: Annotated[pytest.MonkeyPatch,
+                                                                    pytest.fixture],
+                                             configure) -> None:
+    passphrase_file = configure(monkeypatch, tmp_path)
+
+    with pytest.raises(PassphraseSourceError) as excinfo:
+        require_compute_passphrase(passphrase_file)
+
+    assert 'empty' in str(excinfo.value)
 
 
 def test_no_configured_source_gives_no_passphrase() -> None:
@@ -104,7 +129,7 @@ def test_no_configured_source_gives_no_passphrase() -> None:
 
 def test_compute_requires_a_configured_source_with_guidance() -> None:
     with pytest.raises(PassphraseSourceError) as excinfo:
-        require_configured_passphrase('')
+        require_compute_passphrase('')
     assert PASSPHRASE_VARIABLE in str(excinfo.value)
     assert PASSPHRASE_FILE_VARIABLE in str(excinfo.value)
 
@@ -288,6 +313,16 @@ def test_command_with_dotenv_passphrase_stops_without_revealing_it(
     assert '.env' in output
     assert SECRET not in output
     assert not _yaml_path(tmp_path, mode).exists()
+
+
+def test_compute_command_with_an_empty_passphrase_stops_before_tls_setup(
+        tmp_path: Annotated[Path, pytest.fixture]) -> None:
+    exit_code, output = run_service_command(ServerMode.COMPUTE.value,
+                                            tmp_path, {PASSPHRASE_VARIABLE: ''})
+
+    assert exit_code != 0
+    assert 'empty' in output and PASSPHRASE_VARIABLE in output
+    assert 'mkcert must not run' not in output
 
 
 def test_compute_command_never_prompts_and_needs_an_unattended_source(

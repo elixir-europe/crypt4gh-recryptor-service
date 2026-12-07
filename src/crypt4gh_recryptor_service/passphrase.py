@@ -63,11 +63,16 @@ def configured_passphrase(passphrase_file: str) -> Passphrase | None:
     return None
 
 
-def require_configured_passphrase(passphrase_file: str) -> Passphrase:
+def require_compute_passphrase(passphrase_file: str) -> Passphrase:
     passphrase = configured_passphrase(passphrase_file)
     if passphrase is None:
         raise PassphraseSourceError(
             f'No source supplies the private key passphrase. {UNATTENDED_SOURCES_GUIDANCE}')
+    if not passphrase.value:
+        # An empty passphrase would make new compute private keys without encryption.
+        raise PassphraseSourceError(
+            f'The passphrase from {passphrase.origin} is empty. Compute mode needs a non-empty '
+            f'passphrase, because it encrypts the compute private keys with it.')
     return passphrase
 
 

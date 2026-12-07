@@ -20,7 +20,7 @@ from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                VERSION)
 import crypt4gh_recryptor_service.crypt as crypt_module
 from crypt4gh_recryptor_service.passphrase import (get_private_key_passphrase,
-                                                   require_configured_passphrase)
+                                                   require_compute_passphrase)
 from crypt4gh_recryptor_service.storage import ComputeKeyPairIndexFile
 from crypt4gh_recryptor_service.util import ensure_dirs
 from fastapi import FastAPI, HTTPException
@@ -868,7 +868,7 @@ def test_real_compute_keys_work_with_an_unattended_passphrase_source(
         monkeypatch.delenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', raising=False)
         passphrase_file = str(tmp_path / 'compute-passphrase')
         Path(passphrase_file).write_text(secret + '\n')
-    passphrase = require_configured_passphrase(passphrase_file)
+    passphrase = require_compute_passphrase(passphrase_file)
     client, settings = configured_client
     for test_client in client:
         test_client.app.dependency_overrides[get_private_key_passphrase] = lambda: passphrase.value

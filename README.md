@@ -56,7 +56,8 @@ It does not use the file or the prompt. With an empty passphrase:
   unencrypted.
 - An existing encrypted user private key does not load, and startup stops.
 - User mode does not generate a new user key pair, and startup stops.
-- Compute mode generates new compute keys without encryption, and shows no warning.
+- Compute mode does not start. It needs a non-empty passphrase, because it encrypts the compute
+  private keys with it. An empty passphrase file has the same result.
 
 To use the file or the prompt, remove the variable from the environment. Do not set it to an empty
 value.
