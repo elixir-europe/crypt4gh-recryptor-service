@@ -273,6 +273,14 @@ Verification: a script checked that every `C4GH_RECRYPTOR_` name and every `sect
 in the README and the TLS note is declared, that each mode's table lists exactly the fields of its
 model, and that the YAML example equals the file that setup writes for compute mode.
 
+### Final verification (2026-12-07)
+
+- Default suite: 618 passed, 17 skipped (the opt-in tests). flake8: no findings. mypy: only the
+  kinds of errors that `main` also has (missing library stubs and unused ignores).
+- Real OpenBao suite with the local OpenBao 2.7.3 binary: 15 passed.
+- Keycloak browser test: not run. Neither Docker nor a local Keycloak is available.
+- No mkcert CA was created: `~/.local/share/mkcert` does not exist.
+
 ## Progress
 
 - [x] 1. `/info`
