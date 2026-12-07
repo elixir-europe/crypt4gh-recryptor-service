@@ -114,7 +114,7 @@ async def _validate(private_key: Path,
             return typed
         if status not in (KeyPairStatus.COULD_NOT_UNLOCK, KeyPairStatus.PASSPHRASE_REQUIRED):
             raise _unusable(status, private_key, public_key)
-        print('Could not unlock the user private key with this passphrase.')
+        terminal.write('Could not unlock the user private key with this passphrase.')
     raise UserKeyStartupError(f'Could not unlock the user private key {private_key} after '
                               f'{MAX_PASSPHRASE_ATTEMPTS} attempts.')
 
@@ -157,8 +157,8 @@ async def _generate(private_key: Path,
         raise UserKeyStartupError(
             f'The passphrase from {configured.origin} is empty. A new private key needs a '
             f'non-empty passphrase from a configured source. {NOT_GENERATED}')
-    print(f'No user key pair exists at {private_key} and {public_key}.')
-    print(NEW_PAIR_WARNING)
+    terminal.write(f'No user key pair exists at {private_key} and {public_key}.')
+    terminal.write(NEW_PAIR_WARNING)
     if not _confirmed(terminal.read_line(CONSENT_PROMPT)):
         raise UserKeyStartupError(NOT_GENERATED)
     if configured is not None:
@@ -172,11 +172,11 @@ async def _generate(private_key: Path,
 
 
 def _ask_new_passphrase(terminal: Terminal) -> str | None:
-    print(PASSPHRASE_ADVICE)
+    terminal.write(PASSPHRASE_ADVICE)
     first = terminal.read_secret(NEW_PASSPHRASE_PROMPT)
     if not first:
-        print('Warning: without a passphrase, anyone who gets a copy of the private key file '
-              'can use it.')
+        terminal.write('Warning: without a passphrase, anyone who gets a copy of the private key '
+                       'file can use it.')
         if _confirmed(terminal.read_line(UNENCRYPTED_PROMPT)):
             return None
         raise UserKeyStartupError(NOT_GENERATED)

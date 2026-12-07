@@ -1,5 +1,6 @@
 """Start the real service commands with their settings removed and mkcert fenced off."""
 
+import contextlib
 import fcntl
 import os
 from pathlib import Path
@@ -58,23 +59,30 @@ def _take_controlling_terminal() -> None:
 
 
 class TerminalSession:
-    """The command with a pseudo-terminal as its controlling terminal and standard streams."""
+    """The command with a pseudo-terminal as its controlling terminal and standard streams.
+
+    With `output`, standard output and standard error go to that file instead, as when a user
+    redirects them; the pseudo-terminal stays the controlling terminal and standard input.
+    """
     def __init__(self,
                  mode: str,
                  cwd: Path,
                  extra: dict[str, str],
-                 command: list[str] = SERVICE_COMMAND) -> None:
+                 command: list[str] = SERVICE_COMMAND,
+                 output: Path | None = None) -> None:
         self._primary, secondary = pty.openpty()
         self.output = ''
-        self.process = subprocess.Popen(
-            command + [mode],
-            cwd=cwd,
-            env=service_environment(cwd, extra),
-            stdin=secondary,
-            stdout=secondary,
-            stderr=secondary,
-            start_new_session=True,
-            preexec_fn=_take_controlling_terminal)
+        with contextlib.ExitStack() as files:
+            streams = secondary if output is None else files.enter_context(output.open('wb'))
+            self.process = subprocess.Popen(
+                command + [mode],
+                cwd=cwd,
+                env=service_environment(cwd, extra),
+                stdin=secondary,
+                stdout=streams,
+                stderr=streams,
+                start_new_session=True,
+                preexec_fn=_take_controlling_terminal)
         os.close(secondary)
 
     def _read(self, timeout: float) -> bool:

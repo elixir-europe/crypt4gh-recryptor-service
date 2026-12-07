@@ -15,7 +15,10 @@ from crypt4gh_recryptor_service.crypt import CryptCommandError
 from crypt4gh_recryptor_service.passphrase import configured_passphrase, Passphrase
 from crypt4gh_recryptor_service.user_keys import (CONSENT_PROMPT,
                                                   MAX_PASSPHRASE_ATTEMPTS,
+                                                  NEW_PAIR_WARNING,
                                                   NEW_PASSPHRASE_PROMPT,
+                                                  PASSPHRASE_ADVICE,
+                                                  PASSPHRASE_PROMPT,
                                                   prepare_user_keys,
                                                   REPEAT_PASSPHRASE_PROMPT,
                                                   UserKeys,
@@ -138,7 +141,11 @@ def test_encrypted_pair_unlocks_with_the_prompt_on_a_later_attempt(
 
     assert keys.passphrase == SECRET
     assert len(terminal.secret_prompts) == 2
-    _assert_no_secret(capsys.readouterr().out)
+    # The retry message goes to the terminal, between the attempts.
+    [first, retry, second] = terminal.transcript
+    assert first == second == PASSPHRASE_PROMPT
+    assert 'could not unlock' in retry.lower()
+    _assert_no_secret(capsys.readouterr().out, terminal.shown)
 
 
 def test_prompt_allows_three_attempts_then_fails_without_a_secret(
@@ -310,8 +317,10 @@ def test_refused_consent_creates_no_file_and_warns_about_earlier_data(
 
     _fail_to_prepare(settings, None, terminal)
 
-    shown = (capsys.readouterr().out + terminal.prompts).lower()
-    assert 'cannot decrypt' in shown
+    # The warning goes to the terminal before the question, also when output is redirected.
+    assert NEW_PAIR_WARNING in terminal.transcript
+    assert terminal.transcript.index(NEW_PAIR_WARNING) < terminal.transcript.index(CONSENT_PROMPT)
+    assert NEW_PAIR_WARNING not in capsys.readouterr().out
     assert terminal.secret_prompts == []
     assert list(settings.user_keys_dir.iterdir()) == []
 
@@ -351,9 +360,9 @@ def test_generation_asks_for_the_passphrase_twice_and_advises_a_password_manager
 
     assert keys.passphrase == SECRET
     assert len(terminal.secret_prompts) == 2
-    shown = capsys.readouterr().out + terminal.prompts
-    assert 'password manager' in shown.lower()
-    _assert_no_secret(shown)
+    assert terminal.transcript.index(PASSPHRASE_ADVICE) < terminal.transcript.index(
+        NEW_PASSPHRASE_PROMPT)
+    _assert_no_secret(capsys.readouterr().out, terminal.shown)
     _assert_unlocks(settings, SECRET)
 
 
@@ -373,7 +382,8 @@ def test_explicit_unencrypted_choice_warns_and_creates_an_unencrypted_key(
     keys = _prepare(settings, None, terminal)
 
     assert keys.passphrase is None
-    assert 'unencrypted' in (capsys.readouterr().out + terminal.prompts).lower()
+    assert 'unencrypted' in terminal.shown.lower()
+    capsys.readouterr()
     _assert_unencrypted(settings)
 
 
@@ -421,6 +431,21 @@ def test_command_without_a_terminal_does_not_read_a_pipe_with_text(tmp_path: Pat
     assert exit_code != 0
     assert 'terminal' in output
     assert SECRET not in output
+    assert not any(path.exists() for path in _user_key_paths(tmp_path))
+
+
+def test_command_with_redirected_output_shows_the_warning_at_the_terminal(tmp_path: Path) -> None:
+    log = tmp_path / 'service.log'
+    session = TerminalSession('user', tmp_path, {}, output=log)
+    try:
+        session.expect('cannot decrypt')
+        session.expect(CONSENT_PROMPT)
+        session.send('no')
+        assert session.finish() != 0
+    finally:
+        session.close()
+
+    assert 'cannot decrypt' not in log.read_text()
     assert not any(path.exists() for path in _user_key_paths(tmp_path))
 
 

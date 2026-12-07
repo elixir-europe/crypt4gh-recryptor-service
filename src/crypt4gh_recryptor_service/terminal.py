@@ -16,6 +16,10 @@ class Terminal(Protocol):
     def available(self) -> bool:
         ...
 
+    def write(self, message: str) -> None:
+        """Show a line that belongs to the questions, also when output is redirected."""
+        ...
+
     def read_line(self, prompt: str) -> str:
         ...
 
@@ -52,6 +56,13 @@ class ControllingTerminal:
         except OSError:
             return False
         return True
+
+    def write(self, message: str) -> None:
+        fd = _open_terminal()
+        try:
+            os.write(fd, message.encode() + b'\n')
+        finally:
+            os.close(fd)
 
     def read_line(self, prompt: str) -> str:
         fd = _open_terminal()
