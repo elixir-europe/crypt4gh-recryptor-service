@@ -8,13 +8,14 @@ import sys
 
 from crypt4gh_recryptor_service.crypt_runner import DECRYPTION_KEY_UNUSABLE, HEADER_UNREADABLE
 from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
+from crypt4gh_recryptor_service.passphrase import PASSPHRASE_VARIABLE
 from fastapi import HTTPException
 
 MALFORMED_HEADER_DETAIL = 'Malformed or undecryptable crypt4gh_header'
 
 # C4GH_LOG names a logging configuration that the library applies during key generation;
 # the library logs private key material at debug level.
-_WITHHELD_ENVIRONMENT_VARIABLES = frozenset({'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', 'C4GH_LOG'})
+_WITHHELD_ENVIRONMENT_VARIABLES = frozenset({PASSPHRASE_VARIABLE, 'C4GH_LOG'})
 
 
 class CryptCommandError(RuntimeError):
