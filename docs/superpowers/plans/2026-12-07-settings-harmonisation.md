@@ -247,10 +247,24 @@ any object with `read_secret`, so that the module and `openbao.py` do not import
 The tests changed only in names, except one new check: a passphrase typed at the terminal is
 reported as coming from the terminal. That check failed when the source named another origin.
 
+### Slice 4
+
+TDD: four of the five new tests in `test_user_key_paths.py` failed before the change, because the
+service used the default paths. The test of path resolution passed at once, because slice 2
+already resolves the paths.
+
+Deviation: key generation, not `setup_files`, creates the directories of the user key paths with
+mode `0700`, for the same reason as the certificate directories in slice 2. `setup_files` no
+longer creates the default `user_keys` directory. Tests that place a key pair themselves create
+the directories with the `make_key_directories` helper.
+
+Refactor checkpoint: the default key path constants had one use each and are now the field
+defaults. The default suite and flake8 pass.
+
 ## Progress
 
 - [x] 1. `/info`
 - [x] 2. Settings models, sources, strict names and the YAML file
 - [x] 3. Secrets module
-- [ ] 4. User key files
+- [x] 4. User key files
 - [ ] 5. Documentation

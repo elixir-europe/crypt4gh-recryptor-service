@@ -62,7 +62,7 @@ def settings(tmp_path: Annotated[Path, pytest.fixture]) -> UserSettings:
 
 
 def _keys_dir(settings: UserSettings) -> Path:
-    return settings.user_private_key_path.parent
+    return settings.keys.private_key_path.parent
 
 
 @pytest.fixture
@@ -91,8 +91,8 @@ def _fail_to_prepare(settings: UserSettings, configured: Secret | None,
 
 def _write_pair(settings: UserSettings, passphrase: str | None) -> PrivateKey:
     key = PrivateKey.generate()
-    write_crypt4gh_private_key(settings.user_private_key_path, key, passphrase)
-    write_crypt4gh_public_key(settings.user_public_key_path, key)
+    write_crypt4gh_private_key(settings.keys.private_key_path, key, passphrase)
+    write_crypt4gh_public_key(settings.keys.public_key_path, key)
     return key
 
 
@@ -101,8 +101,8 @@ def _snapshot(settings: UserSettings) -> dict[str, bytes]:
 
 
 def _assert_unlocks(settings: UserSettings, passphrase: str) -> None:
-    private = crypt4gh.keys.get_private_key(settings.user_private_key_path, lambda: passphrase)
-    public = crypt4gh.keys.get_public_key(settings.user_public_key_path)
+    private = crypt4gh.keys.get_private_key(settings.keys.private_key_path, lambda: passphrase)
+    public = crypt4gh.keys.get_public_key(settings.keys.public_key_path)
     assert bytes(PrivateKey(private).public_key) == public
 
 
@@ -110,8 +110,8 @@ def _assert_unencrypted(settings: UserSettings) -> None:
     def no_passphrase() -> str:
         raise AssertionError('the new private key is encrypted')
 
-    private = crypt4gh.keys.get_private_key(settings.user_private_key_path, no_passphrase)
-    public = crypt4gh.keys.get_public_key(settings.user_public_key_path)
+    private = crypt4gh.keys.get_private_key(settings.keys.private_key_path, no_passphrase)
+    public = crypt4gh.keys.get_public_key(settings.keys.public_key_path)
     assert bytes(PrivateKey(private).public_key) == public
 
 
@@ -133,7 +133,7 @@ def test_encrypted_pair_unlocks_with_the_configured_source_without_a_prompt(
     keys = _prepare(settings, from_environment(SECRET), terminal)
 
     assert keys.passphrase == SECRET
-    assert keys.private_key_path == settings.user_private_key_path
+    assert keys.private_key_path == settings.keys.private_key_path
     assert terminal.prompts == ''
     output = capsys.readouterr().out
     assert PASSPHRASE_VARIABLE in output
@@ -210,8 +210,8 @@ def test_encrypted_pair_without_a_source_or_terminal_fails_with_guidance(
 def test_supported_openssh_pair_unlocks_with_the_configured_source(
         settings: UserSettings, from_environment: Callable[[str], Secret]) -> None:
     key = new_openssh_key()
-    write_openssh_private_key(settings.user_private_key_path, key, SECRET)
-    write_openssh_public_key(settings.user_public_key_path, key)
+    write_openssh_private_key(settings.keys.private_key_path, key, SECRET)
+    write_openssh_public_key(settings.keys.public_key_path, key)
 
     keys = _prepare(settings, from_environment(SECRET), ScriptedTerminal())
 
@@ -256,14 +256,14 @@ def test_mismatched_pair_fails_with_guidance_and_stays_unchanged(settings: UserS
                                                                  from_environment: Callable[[str],
                                                                                             Secret],
                                                                  passphrase: str | None) -> None:
-    write_crypt4gh_private_key(settings.user_private_key_path, PrivateKey.generate(), passphrase)
-    write_crypt4gh_public_key(settings.user_public_key_path, PrivateKey.generate())
+    write_crypt4gh_private_key(settings.keys.private_key_path, PrivateKey.generate(), passphrase)
+    write_crypt4gh_public_key(settings.keys.public_key_path, PrivateKey.generate())
     before = _snapshot(settings)
 
     message = _fail_to_prepare(settings, from_environment(SECRET), ScriptedTerminal())
 
     assert 'match' in message
-    assert str(settings.user_private_key_path) in message
+    assert str(settings.keys.private_key_path) in message
     assert _snapshot(settings) == before
 
 
@@ -272,7 +272,7 @@ def test_single_missing_file_fails_without_replacing_the_other(settings: UserSet
                                                                missing: str) -> None:
     _write_pair(settings, SECRET)
     missing_path = (
-        settings.user_private_key_path if missing == 'private' else settings.user_public_key_path)
+        settings.keys.private_key_path if missing == 'private' else settings.keys.public_key_path)
     missing_path.unlink()
     before = _snapshot(settings)
 
@@ -283,14 +283,14 @@ def test_single_missing_file_fails_without_replacing_the_other(settings: UserSet
 
 
 def _malformed(settings: UserSettings) -> None:
-    write_crypt4gh_public_key(settings.user_public_key_path, PrivateKey.generate())
-    settings.user_private_key_path.write_text('-----BEGIN CRYPT4GH PRIVATE KEY-----\nbroken\n')
+    write_crypt4gh_public_key(settings.keys.public_key_path, PrivateKey.generate())
+    settings.keys.private_key_path.write_text('-----BEGIN CRYPT4GH PRIVATE KEY-----\nbroken\n')
 
 
 def _unsupported(settings: UserSettings) -> None:
     key = new_rsa_key()
-    write_openssh_private_key(settings.user_private_key_path, key, None)
-    write_openssh_public_key(settings.user_public_key_path, key)
+    write_openssh_private_key(settings.keys.private_key_path, key, None)
+    write_openssh_public_key(settings.keys.public_key_path, key)
 
 
 @pytest.mark.parametrize('make_pair', [_malformed, _unsupported], ids=['malformed', 'unsupported'])
@@ -301,7 +301,7 @@ def test_unusable_key_fails_with_guidance_and_stays_unchanged(settings: UserSett
 
     message = _fail_to_prepare(settings, None, ScriptedTerminal())
 
-    assert str(settings.user_private_key_path) in message
+    assert str(settings.keys.private_key_path) in message
     assert _snapshot(settings) == before
 
 

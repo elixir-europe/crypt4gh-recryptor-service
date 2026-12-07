@@ -53,7 +53,7 @@ async def recrypt_header(
 
         out_header = await crypt4gh_recrypt_header(
             in_header,
-            settings.user_private_key_path,
+            settings.keys.private_key_path,
             compute_public_key_file.path,
             decryption_passphrase=passphrase)
 

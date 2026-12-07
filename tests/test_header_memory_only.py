@@ -49,7 +49,7 @@ from crypt4gh_test_data import (encode_header,
                                 readable_session_keys,
                                 sealed_header)
 from openbao_double import InMemoryKv
-from service_settings import user_settings
+from service_settings import make_key_directories, user_settings
 
 PASSPHRASE = 'non-secret-header-memory-passphrase'
 SESSION_KEY = b'header-memory-only-session-key!!'
@@ -254,9 +254,10 @@ def user_service(
         startup_passphrase: Annotated[str, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> Iterator[UserService]:
     settings = user_settings(setup_files(ServerMode.USER))
+    make_key_directories(settings)
     asyncio.run(
-        crypt4gh_generate_keypair(settings.user_private_key_path,
-                                  settings.user_public_key_path,
+        crypt4gh_generate_keypair(settings.keys.private_key_path,
+                                  settings.keys.public_key_path,
                                   PASSPHRASE,
                                   'test'))
     compute_key = PrivateKey.generate()
@@ -273,7 +274,7 @@ def user_service(
     app.dependency_overrides[user.require_user_sign_in] = lambda: 'test-token'
     with TestClient(app) as client:
         yield UserService(client,
-                          crypt4gh.keys.get_public_key(settings.user_public_key_path),
+                          crypt4gh.keys.get_public_key(settings.keys.public_key_path),
                           compute_key,
                           key_info)
 

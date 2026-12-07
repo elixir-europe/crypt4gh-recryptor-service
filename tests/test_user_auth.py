@@ -62,6 +62,7 @@ from service_settings import (as_environment,
                               as_yaml_mapping,
                               environment_without_settings,
                               loaded_settings,
+                              make_key_directories,
                               PLACEHOLDER_KEYCLOAK,
                               write_service_state)
 from tls_certificates import CertificateAuthority, TlsMaterial, write_identity
@@ -488,8 +489,9 @@ def user_settings(
     with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, user_settings_values) as loaded:
         user = cast(UserSettings, loaded)
         private_key, public_key = user_key_pairs(user_key_passphrase)
-        shutil.copy(private_key, user.user_private_key_path)
-        shutil.copy(public_key, user.user_public_key_path)
+        make_key_directories(user)
+        shutil.copy(private_key, user.keys.private_key_path)
+        shutil.copy(public_key, user.keys.public_key_path)
         yield user
 
 
@@ -524,7 +526,7 @@ def start_user_service(
                                   browser,
                                   mock_keycloak_authorization_code_flow,
                                   mock_compute_key_info_endpoint,
-                                  user_settings.user_public_key_path,
+                                  user_settings.keys.public_key_path,
                                   tmp_path,
                                   capfd,
                                   logs)
@@ -645,7 +647,7 @@ def test_user_command_opens_one_sign_in_and_serves_recryption_after_it(
             tls, mock_keycloak_authorization_code_flow.authorize(browser.urls[0]))
         response = _recrypt(tls,
                             f'https://127.0.0.1:{port}',
-                            user_settings.user_public_key_path,
+                            user_settings.keys.public_key_path,
                             session_key)
 
         assert signed_in.status_code == 200
@@ -670,8 +672,8 @@ def test_user_command_generates_the_user_keypair_after_consent(
         configured_passphrase: Annotated[str, pytest.fixture]) -> None:
     # The user_settings fixture has already copied a key pair into the working directory; remove
     # it so the command must generate one itself, as it would on first start.
-    private_key = user_settings.user_private_key_path
-    public_key = user_settings.user_public_key_path
+    private_key = user_settings.keys.private_key_path
+    public_key = user_settings.keys.public_key_path
     private_key.unlink(missing_ok=True)
     public_key.unlink(missing_ok=True)
     assert not private_key.exists() and not public_key.exists()

@@ -43,7 +43,7 @@ class UserKeys:
 
 async def prepare_user_keys(settings: UserSettings, configured: Secret | None,
                             terminal: Terminal) -> UserKeys:
-    private_key, public_key = settings.user_private_key_path, settings.user_public_key_path
+    private_key, public_key = settings.keys.private_key_path, settings.keys.public_key_path
     present = [path for path in (private_key, public_key) if os.path.lexists(path)]
     try:
         if not present:
@@ -188,6 +188,8 @@ def _ask_new_passphrase(terminal: Terminal) -> str | None:
 
 async def _generate_pair(private_key: Path, public_key: Path, passphrase: str | None,
                          comment: str) -> None:
+    for directory in {private_key.parent, public_key.parent}:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Both files were missing before, so any key file present after a failure is ours.
     try:
         await crypt4gh_generate_keypair(private_key, public_key, passphrase, comment)

@@ -7,7 +7,7 @@ from pydantic import TypeAdapter, ValidationError
 
 async def fetch_compute_key_info(request: Request, settings: UserSettings,
                                  token: str) -> ComputeKeyInfoResponse:
-    with open(settings.user_public_key_path, 'r') as user_public_key:
+    with open(settings.keys.public_key_path, 'r') as user_public_key:
         client = request.app.state.compute_client
 
         url = f'https://{settings.compute.host}:{settings.compute.port}/get_compute_key_info'

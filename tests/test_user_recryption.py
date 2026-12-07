@@ -32,7 +32,7 @@ def settings(tmp_path: Annotated[Path, pytest.fixture],
              monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> UserSettings:
     monkeypatch.setenv(passphrase_variable(ServerMode.USER), CONFIGURED_PASSPHRASE)
     settings = user_settings(tmp_path)
-    for directory in (settings.user_private_key_path.parent, settings.headers_dir):
+    for directory in (settings.keys.private_key_path.parent, settings.headers_dir):
         directory.mkdir(parents=True)
     return settings
 
@@ -56,11 +56,11 @@ def test_recryption_before_sign_in_is_rejected(
         settings: Annotated[UserSettings, pytest.fixture],
         client: Annotated[TestClient, pytest.fixture]) -> None:
     asyncio.run(
-        crypt4gh_generate_keypair(settings.user_private_key_path,
-                                  settings.user_public_key_path,
+        crypt4gh_generate_keypair(settings.keys.private_key_path,
+                                  settings.keys.public_key_path,
                                   CONFIGURED_PASSPHRASE,
                                   'test'))
-    public_key = crypt4gh.keys.get_public_key(settings.user_public_key_path)
+    public_key = crypt4gh.keys.get_public_key(settings.keys.public_key_path)
 
     response = client.post(
         '/recrypt_header', json={'crypt4gh_header': header_for(public_key, os.urandom(32))})
@@ -104,8 +104,8 @@ def test_recryption_after_validated_startup_uses_the_retained_passphrase(
         settings: Annotated[UserSettings, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     user_key, compute_key = PrivateKey.generate(), PrivateKey.generate()
-    write_crypt4gh_private_key(settings.user_private_key_path, user_key, CONFIGURED_PASSPHRASE)
-    write_crypt4gh_public_key(settings.user_public_key_path, user_key)
+    write_crypt4gh_private_key(settings.keys.private_key_path, user_key, CONFIGURED_PASSPHRASE)
+    write_crypt4gh_public_key(settings.keys.public_key_path, user_key)
     keys = asyncio.run(
         prepare_user_keys(settings,
                           configured_passphrase(ServerMode.USER, None),

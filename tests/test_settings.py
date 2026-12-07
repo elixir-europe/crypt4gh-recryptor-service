@@ -480,12 +480,13 @@ def test_setup_refuses_an_undeclared_key_and_leaves_the_file(tmp_path: TmpPath,
 
 
 @pytest.mark.parametrize('mode', MODES)
-def test_setup_creates_no_compute_keys_and_keeps_an_existing_one(tmp_path: TmpPath,
-                                                                 mode: ServerMode) -> None:
-    # Compute keys and claims are kept in OpenBao; user mode never used compute_keys.
+def test_setup_creates_no_key_directories_and_keeps_an_existing_one(tmp_path: TmpPath,
+                                                                    mode: ServerMode) -> None:
+    # Compute keys and claims are kept in OpenBao; user mode never used compute_keys. User key
+    # generation creates the directories of the configured user key paths.
     fresh = setup_files(mode)
     assert not (fresh / 'compute_keys').exists()
-    assert (fresh / 'user_keys').is_dir() == (mode == ServerMode.USER)
+    assert not (fresh / 'user_keys').exists()
 
     earlier = fresh / 'compute_keys' / 'earlier-file'
     earlier.parent.mkdir()

@@ -44,6 +44,7 @@ from openbao_server import running_openbao
 from service_settings import (as_environment,
                               environment_without_settings,
                               loaded_settings,
+                              make_key_directories,
                               write_service_state)
 
 pytestmark = pytest.mark.skipif(
@@ -599,9 +600,10 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                 'compute.ca_path': str(tls.ca)
             }
             with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, settings) as user_settings:
+                make_key_directories(user_settings)
                 asyncio.run(
-                    crypt4gh_generate_keypair(user_settings.user_private_key_path,
-                                              user_settings.user_public_key_path,
+                    crypt4gh_generate_keypair(user_settings.keys.private_key_path,
+                                              user_settings.keys.public_key_path,
                                               '',
                                               'test'))
                 service = user_server.create_service(user_settings, '')
@@ -639,7 +641,7 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                             page.goto(f'{GALAXY_ORIGIN}/')
                             session_key = os.urandom(32)
                             public_key = crypt4gh.keys.get_public_key(
-                                user_settings.user_public_key_path)
+                                user_settings.keys.public_key_path)
                             payload = {'crypt4gh_header': header_for(public_key, session_key)}
                             response = page.evaluate(
                                 """async ({url, payload}) => {
@@ -672,7 +674,7 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                                     f'{compute_url}/get_compute_key_info',
                                     json={
                                         'crypt4gh_user_public_key':
-                                            user_settings.user_public_key_path.read_text()
+                                            user_settings.keys.public_key_path.read_text()
                                     })
                             assert denied.status_code == 401
                         finally:
@@ -710,12 +712,13 @@ def test_production_browser_launch_with_manual_sign_in(tmp_path, tls, monkeypatc
                 'compute.ca_path': str(tls.ca)
             }
             with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, settings) as user_settings:
+                make_key_directories(user_settings)
                 asyncio.run(
-                    crypt4gh_generate_keypair(user_settings.user_private_key_path,
-                                              user_settings.user_public_key_path,
+                    crypt4gh_generate_keypair(user_settings.keys.private_key_path,
+                                              user_settings.keys.public_key_path,
                                               '',
                                               'test'))
-                public_key = crypt4gh.keys.get_public_key(user_settings.user_public_key_path)
+                public_key = crypt4gh.keys.get_public_key(user_settings.keys.public_key_path)
                 session_key = os.urandom(32)
                 payload = {'crypt4gh_header': header_for(public_key, session_key)}
                 environment = (

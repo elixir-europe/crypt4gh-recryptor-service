@@ -91,6 +91,12 @@ def placeholder_settings(mode: ServerMode, directory: Path, tls: TlsMaterial) ->
     return placeholder_compute_settings(directory, tls)
 
 
+def make_key_directories(settings: UserSettings) -> None:
+    """Create the directories of the user key paths, as key generation would."""
+    for path in (settings.keys.private_key_path, settings.keys.public_key_path):
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
 def is_settings_variable(name: str) -> bool:
     return name.upper().startswith(ENV_PREFIX)
 
