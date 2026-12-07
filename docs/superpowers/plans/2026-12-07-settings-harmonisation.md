@@ -1,0 +1,193 @@
+# Settings harmonisation plan
+
+**Design:** [settings harmonisation design](../specs/2026-12-07-settings-harmonisation-design.md),
+approved by the user on 2026-12-07.
+
+**Branch and worktree:** `code-quality-review` in
+`repos/crypt4gh-recryptor-service/work/code-quality-review`, based on `main` at `75d6d22`.
+
+## Goal
+
+Implement the approved design. Each setting is defined once, with its type and presence, in
+nested sections of one settings class for each mode. Every undeclared name is refused. YAML is
+written from the field definitions. Secrets come from one module. `/info` reports the mode.
+
+## Name table
+
+This table is for review. It is the complete list of names after the change. An environment name
+is the mode prefix followed by the field path in capital letters, with `_` between the section
+and the field: for example, `keycloak.client_id` in user mode is
+`C4GH_RECRYPTOR_USER_KEYCLOAK_CLIENT_ID`.
+
+### User mode (`C4GH_RECRYPTOR_USER_`)
+
+| Earlier name | New field | Notes |
+| --- | --- | --- |
+| `host` | `host` | |
+| `port` | `port` | |
+| `allowed_origins` | `allowed_origins` | |
+| `user_private_key` | `private_key_file` | Now has an effect. Relative to `user_keys/`. |
+| `user_public_key` | `public_key_file` | Now has an effect. Relative to `user_keys/`. |
+| `private_key_comment` | `private_key_comment` | |
+| `private_key_passphrase_file` | `private_key_passphrase_file` | |
+| `keycloak_issuer` | `keycloak.issuer` | Required. |
+| `keycloak_client_id` | `keycloak.client_id` | Required. |
+| `keycloak_callback_url` | `keycloak.callback_url` | |
+| `keycloak_ca` | `keycloak.ca` | |
+| `compute_host` | `compute.host` | |
+| `compute_port` | `compute.port` | |
+| `compute_ca` | `compute.ca` | |
+| `ssl_certfile` | `tls.certfile` | |
+| `ssl_keyfile` | `tls.keyfile` | |
+| `server_mode`, `use_https`, `dev_mode` | — | Removed. |
+
+### Compute mode (`C4GH_RECRYPTOR_COMPUTE_`)
+
+| Earlier name | New field | Notes |
+| --- | --- | --- |
+| `host` | `host` | |
+| `port` | `port` | Must differ from `pulsar.port`. |
+| `private_key_comment` | `private_key_comment` | |
+| `private_key_passphrase_file` | `private_key_passphrase_file` | |
+| `compute_key_id_prefix` | `keys.id_prefix` | |
+| `compute_key_expiration_delta_secs` | `keys.lifetime_secs` | |
+| `compute_key_min_expiration_delta_req` | `keys.min_remaining_secs` | |
+| `keycloak_introspection_url` | `keycloak.introspection_url` | Required. |
+| `keycloak_ca` | `keycloak.ca` | |
+| `keycloak_issuer` | `keycloak.issuer` | Required. |
+| `keycloak_audience` | `keycloak.audience` | Required. |
+| `keycloak_client_id` | `keycloak.client_id` | Required. |
+| `pulsar_host` | `pulsar.host` | |
+| `pulsar_port` | `pulsar.port` | Required. |
+| `pulsar_client_certificate` | `pulsar.client_certificate` | Required. |
+| `openbao_address` | `openbao.address` | Required. |
+| `openbao_ca` | `openbao.ca` | |
+| `openbao_token_file` | `openbao.token_file` | Required. |
+| `openbao_mount` | `openbao.mount` | Required. |
+| `openbao_path_prefix` | `openbao.path_prefix` | Required. |
+| `ssl_certfile` | `tls.certfile` | |
+| `ssl_keyfile` | `tls.keyfile` | |
+| `keycloak_client_secret` | — | Removed. OpenBao holds it. |
+| `server_mode`, `use_https`, `dev_mode` | — | Removed. |
+
+### Variables that are not settings
+
+| Earlier name | New name |
+| --- | --- |
+| `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE` | `C4GH_RECRYPTOR_USER_PRIVATE_KEY_PASSPHRASE` and `C4GH_RECRYPTOR_COMPUTE_PRIVATE_KEY_PASSPHRASE` |
+| `DEFAULT_WORKING_DIR_USER` (`.env` only) | `C4GH_RECRYPTOR_USER_WORKING_DIR` (environment or `.env`) |
+| `DEFAULT_WORKING_DIR_COMPUTE` (`.env` only) | `C4GH_RECRYPTOR_COMPUTE_WORKING_DIR` (environment or `.env`) |
+
+## Constraints
+
+- Follow TDD for each slice: red, verify red, green, verify green, refactor checkpoint, verify
+  green. Record the refactor checkpoint result in the commit message or in this plan.
+- Each commit must pass the default suite and flake8.
+- The service commands in tests run only through the fenced launcher, so that `mkcert -install`
+  cannot run. Keep the order: passphrase, key and OpenBao checks before TLS setup.
+- Test helpers build setting names from the production settings models. No test spells an
+  environment name by hand, except tests that pin a name on purpose.
+- Messages never contain a setting value or a secret.
+- Do not do the other review findings here, except where a file must change anyway and the
+  change is small. Record any such change in this plan.
+
+## Slices
+
+Each slice is one or more commits. The tests listed are the primary deliverables.
+
+### 1. Settings models, sources and strict names
+
+Replace `Settings`, `UserSettings` and `ComputeSettings` with the nested models, the YAML source,
+the bootstrap working directory and the strict name check. Move the component types and
+validators into the sections. Change all consumers and tests to the new names and sections in
+the same slice, because the old names stop working at once.
+
+Tests:
+
+- The three naming rules hold for both modes (unit test over the models).
+- Nested environment names reach their fields in both modes.
+- Strict names: an undeclared key in YAML; an undeclared or wrongly spelled `C4GH_RECRYPTOR_*`
+  variable; an undeclared `.env` entry with or without the prefix; each stops the settings load
+  and names the key or variable, without its value. The other mode's names are accepted and have
+  no effect.
+- Representative earlier names stop startup with their name.
+- A missing required setting and an invalid value are reported by field, together, before TLS
+  setup, through the fenced service command.
+- The bootstrap variable moves the working directory, from the environment and from `.env`;
+  `working_dir` in YAML is refused.
+- Existing component, listener, route and startup tests pass with sections instead of the
+  `*Config` models.
+
+### 2. YAML file from the field definitions
+
+Rewrite `setup_files` so that it works on the YAML mapping, not on a settings object.
+
+Tests:
+
+- Setup writes every field. Required fields without a default are `null`.
+- Setup keeps values already in the file, refuses undeclared keys, and never writes an
+  environment value, a `.env` value or a secret.
+- A `null` required field fails at load with a per-field message.
+
+### 3. Secrets module
+
+Add the secrets module with environment, file, terminal and OpenBao sources and the fixed
+chains. Use the per-mode passphrase variables. Remove `legacy_secrets`, the other-spellings check,
+`_reject_local_client_secret` and the client-secret special case in `setup_files`; strict names
+cover them.
+
+Tests:
+
+- The existing passphrase source tests keep their behavior with the new variable names.
+- Each mode reads only its own passphrase variable, and removes it after reading.
+- A secret variable in `.env` or YAML stops startup without its value.
+- The Keycloak client secret still comes only from OpenBao.
+
+### 4. User key files
+
+Honour `private_key_file` and `public_key_file`.
+
+Tests:
+
+- The settings change which files the service validates, generates and uses for recryption.
+- A relative path is relative to `user_keys/`. An absolute path is used as it is.
+
+### 5. `/info`
+
+Return `InfoResponse` with `name`, `version` and `mode`.
+
+Tests:
+
+- Each mode reports its `name`, `version` and `mode` (`user` or `compute`).
+
+### 6. Documentation
+
+Update the README: one section with the complete name table for each mode, the YAML layout, the
+environment and `.env` rules, the working directory, and the secret sources. Remove the
+migration section about earlier passphrase storage. Update the OpenBao operating guide and test
+instructions to the new names. Mark the **(settings)** items in the
+[findings record](../reviews/2026-12-07-code-review-findings.md) as done.
+
+Verification: semantic review of the changed prose; check that every name in the README exists in
+the settings models.
+
+## Verification and reporting
+
+- After each commit: the default suite and flake8.
+- At the end: the opt-in real-OpenBao suite with the local binary. Report the Keycloak browser
+  test as not run if neither Docker nor a local Keycloak is available.
+- Report deviations from this plan, refactor checkpoint results and verification limits.
+
+## User Check-in
+
+Review the name table and the slice tests before implementation starts. Approval of this plan
+authorizes the implementation.
+
+## Progress
+
+- [ ] 1. Settings models, sources and strict names
+- [ ] 2. YAML file from the field definitions
+- [ ] 3. Secrets module
+- [ ] 4. User key files
+- [ ] 5. `/info`
+- [ ] 6. Documentation
