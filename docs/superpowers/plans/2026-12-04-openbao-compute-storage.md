@@ -73,6 +73,15 @@ Use red → verify red → green → verify green for each executable slice. Rec
 - [ ] **Qualify recovery in the actual deployment.** Test backup and restore before deployment approval. After known loss or rollback, stop compute service. Before resuming after a restore, compare the snapshot to independently protected evidence of first claims and issued keys. If evidence is missing, do not claim continuity. Require operator recovery or explicit namespace reset with the consequences recorded. Do not present reverting the binary to the old file-backed authority as a safe rollback. Report any incomplete or operator-only checks separately from agent-run evidence.
 - [ ] **Report scope and deferred assessments.** Record that the first release qualifies multiple processes on one host only. Identify the shared-store consistency, authentication, failover, timeout and cross-host evidence needed for multi-host support. Record whether cross-instance migration could preserve bindings and issued pairs; defer it if those guarantees cannot be established. Neither assessment extends release scope.
 
+### Task 5: Rebase onto main and Check the Compute Passphrase (2026-12-07)
+
+The user approved these steps on 2026-12-07. See the spec section "Revision after the rebase onto main".
+
+- [x] **Rebase onto `main` at `9ffa8ca`.** Pass the header to the key-material runner operation through stdin. Use `main`'s passphrase source in compute. Create `compute_keys` in no mode. Keep one `pytest_configure` hook in `tests/conftest.py`. Move `main`'s header-memory tests to the OpenBao test double. Keep each commit passing the default suite.
+- [ ] **Write failing tests for the check record.** In the default suite: a first startup creates the record with CAS zero; a later startup with the same passphrase starts; a wrong passphrase, a mismatched key pair, a malformed record, a deleted version and an unavailable OpenBao stop startup without a secret in the output; a conflict or an uncertain write is resolved by a new read. In the real-OpenBao suite: the service policy permits the check record and nothing more; a restart with another passphrase stops.
+- [ ] **Implement the check.** Add a runner operation that inspects key material from stdin and gives the result as an exit status. Check the record in compute startup before the listeners start. Add the record to the provisioned policy in tests and in the README.
+- [ ] **Verify and document.** Run the default and real-OpenBao suites. Document the record, the policy change, the limits and passphrase change in the README.
+
 ## User Check-in: Release Evidence
 
 Before approving cutover, review the behavioral test results, independent review, operating guide, and actual deployment evidence. Keep deployment approval separate from implementation approval. Pause earlier if testing requires a material change to the claim contract, disclosure properties, or OpenBao trust boundary. Obtain approval for a reviewed spec and plan revision before dependent work.

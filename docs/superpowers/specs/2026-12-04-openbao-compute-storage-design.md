@@ -59,6 +59,30 @@ KV v2 retains prior versions. Set and document an operator-reviewed retention po
 - Run a real OpenBao integration suite in an authorized environment, with concurrent separate processes and restart. Do not treat mocks as proof of OpenBao CAS, storage durability, TLS, authentication or recovery. Run applicable repository tests and record unavailable deployment checks.
 - Review documentation for namespace initialization, invalidated old IDs, bootstrap ownership, version retention, loss and rollback risks, backup and restore, single-host scope, and the deferred cross-instance migration assessment.
 
+## Revision after the rebase onto main (2026-12-07)
+
+On 2026-12-07 this branch was rebased onto `main` at `9ffa8ca`. That `main` contains the header-memory-only work, the runner refactor and the user key storage work. The user made these decisions on 2026-12-07:
+
+- **Headers stay in memory.** Compute recryption gives the header, the compute key material and the encryption public key to the runner through its stdin pipe, and gets the recrypted header from stdout. Compute recryption writes no request file.
+- **Passphrase source.** Compute uses the passphrase that `main` selects at startup (the environment variable or the protected file; never empty). It is no longer a setting.
+- **No `compute_keys` directory.** Neither mode creates `compute_keys`. An existing directory is left as it is. This replaces Task 4 of the user key storage plan on `main`.
+- **Compute passphrase check.** The user key storage design on `main` leaves this check to this design. See the next section.
+
+## Compute passphrase check
+
+A wrong compute passphrase must stop compute startup. Without this check, it fails only when a stored key is used, as a server error, and new keys would be made with the wrong passphrase.
+
+The service identity has no `list` capability, so it cannot find existing claim records at startup. Compute therefore keeps one check record at `<prefix>/passphrase-check`. The record contains a schema version and a Crypt4GH key pair whose private key is encrypted with the compute passphrase.
+
+1. At startup, after it reads the Keycloak client secret and before a listener accepts requests, compute reads the check record.
+2. If the record exists, the runner confirms that the passphrase unlocks its private key and that the key pair matches. If not, startup stops with a message that contains no secret.
+3. If OpenBao confirms that the record does not exist, compute makes a key pair with the passphrase and writes the record with CAS zero. After a conflict or an uncertain write, compute reads the record again and checks it as in step 2.
+4. A malformed record, a deleted or destroyed version, or an unavailable OpenBao stops startup. Compute never replaces an existing check record.
+
+The service policy gains `create` and `read` on the data path of this one record, and `read` on its metadata path, so that compute can tell absence from deletion.
+
+Limits: the check does not cover claim records that were written with another passphrase before the check record existed. Changing the passphrase is not supported; keys in existing records stay encrypted with the old passphrase. To change it, start with a fresh namespace, as in the cutover. If an operator deletes the check record, the next startup creates a new one with the passphrase it has.
+
 ## User Check-in
 
 The user will review the specification and plan after their reviews. Do not start implementation or deployment before that approval. Resolve material review findings and explicitly record any remaining limitations.
