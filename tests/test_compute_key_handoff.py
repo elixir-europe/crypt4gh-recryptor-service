@@ -18,6 +18,7 @@ from crypt4gh_recryptor_service.compute_store import (canonical_public_key,
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair_material,
                                               crypt4gh_recrypt_header_with_key_material,
                                               CryptCommandError)
+from crypt4gh_recryptor_service.passphrase import passphrase_variables
 from fastapi import HTTPException
 from nacl.public import PrivateKey
 import pytest
@@ -39,7 +40,8 @@ def _observe_exec(monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[Any, ...]
         return await original(*args, **kwargs)
 
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', observe)
-    monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', MARKER)
+    for variable in passphrase_variables():
+        monkeypatch.setenv(variable, MARKER)
     monkeypatch.setenv('PATH', f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
     return observed
 

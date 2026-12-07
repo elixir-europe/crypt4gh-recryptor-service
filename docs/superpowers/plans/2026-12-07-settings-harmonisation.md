@@ -195,10 +195,50 @@ the settings models.
 Done: the user approved the design and this plan on 2026-12-07. That approval authorizes the
 implementation.
 
+## Slice notes
+
+### Slice 2
+
+Deviations from this plan:
+
+- TDD order: the production code came before the tests, so the new settings tests never failed
+  first. As compensating evidence, five deliberate faults were put in one at a time, and each one
+  made tests in `test_settings.py` fail: no name check (26 failures), no YAML key check (8), the
+  working directory variable ignored (5), relative paths not resolved (2), and `""` written for
+  required settings (2).
+- TLS setup (`setup_ssl_cert`), not `setup_files`, creates the parent directories of the
+  certificate paths with mode `0700`. The certificate paths depend on `host`, which can come from
+  the environment, and TLS setup is the step that writes the files. `setup_files` works on the
+  YAML mapping only.
+- An empty `keycloak.callback_url` was the default in the earlier settings. It is now an invalid
+  value. The YAML file gets the default URL.
+- A missing section is reported field by field: the loader starts each section as an empty
+  mapping.
+
+Small changes outside the settings, because the files changed anyway:
+
+- `generate_compute_keypair` takes the key comment, not the whole settings object.
+- `UserService` gives its `app`. Tests use `create_service(...).app`, not the module-level user
+  app. `user.py` no longer builds an app and loads settings when it is imported. The route reads
+  the settings from the application state. `app.py` lost its unused module-level `app` and
+  `lifespan` (findings record, section 3).
+- An invalid allowed origin is reported by its position, not by its value.
+- The test session removes `C4GH_RECRYPTOR_*` variables at start, because strict names would
+  make a developer's own variables break the tests.
+
+Removed tests: the Keycloak client secret settings tests (the secret is no longer a setting), the
+other-case spellings of the earlier passphrase variable (strict names cover them), and the
+listener test for a missing certificate setting (now a startup test for TLS files that are
+missing after TLS setup).
+
+Refactor checkpoint: the test helpers take flat settings keyed by the dotted field path and build
+environment names from the models. Formatter output that flake8 refused became named constants
+and type aliases. The default suite and flake8 pass after the checkpoint.
+
 ## Progress
 
 - [x] 1. `/info`
-- [ ] 2. Settings models, sources, strict names and the YAML file
+- [x] 2. Settings models, sources, strict names and the YAML file
 - [ ] 3. Secrets module
 - [ ] 4. User key files
 - [ ] 5. Documentation

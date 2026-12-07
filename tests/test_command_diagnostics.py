@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 import crypt4gh.keys
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh_recrypt_header
+from crypt4gh_recryptor_service.passphrase import passphrase_variables
 from nacl.public import PrivateKey
 import pytest
 
@@ -29,7 +30,8 @@ def _observe_exec(
         return await original(*args, **kwargs)
 
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', observe)
-    monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', MARKER)
+    for variable in passphrase_variables():
+        monkeypatch.setenv(variable, MARKER)
     # A copy of the passphrase under another name must not reach the child either.
     monkeypatch.setenv('TEST_COPY_OF_PASSPHRASE', MARKER)
     monkeypatch.setenv('PATH', f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
@@ -44,7 +46,7 @@ def _assert_private_exec(observed: list[tuple[tuple[Any, ...], dict[str, str] | 
         assert MARKER not in repr(args)
         assert environment is not None
         assert MARKER not in environment.values()
-        assert 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE' not in environment
+        assert not passphrase_variables() & set(environment)
 
 
 def test_key_generation_keeps_passphrase_out_of_process_and_diagnostics(
@@ -155,7 +157,8 @@ def test_runner_failure_reports_status_without_child_output_or_passphrase(
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         capsys: Annotated[pytest.CaptureFixture[str], pytest.fixture]) -> None:
     original = asyncio.create_subprocess_exec
-    monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', MARKER)
+    for variable in passphrase_variables():
+        monkeypatch.setenv(variable, MARKER)
 
     # A real child is controlled only to force a known failure and hostile output.
     async def failing_child(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:

@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Annotated, Callable
 
 import crypt4gh.keys
-from crypt4gh_recryptor_service.config import UserSettings
+from crypt4gh_recryptor_service.config import ServerMode, UserSettings
 from crypt4gh_recryptor_service.crypt import CryptCommandError
-from crypt4gh_recryptor_service.passphrase import configured_passphrase, Passphrase
+from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
+                                                   Passphrase,
+                                                   passphrase_variable)
 from crypt4gh_recryptor_service.user_keys import (CONSENT_PROMPT,
                                                   MAX_PASSPHRASE_ATTEMPTS,
                                                   NEW_PAIR_WARNING,
@@ -35,8 +37,11 @@ from key_material import (new_openssh_key,
                           write_openssh_private_key,
                           write_openssh_public_key)
 from scripted_terminal import ScriptedTerminal
+from service_settings import as_environment, PLACEHOLDER_KEYCLOAK, user_settings
 
-PASSPHRASE_VARIABLE = 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE'
+PASSPHRASE_VARIABLE = passphrase_variable(ServerMode.USER)
+# The user command needs its required settings before it reaches the user keys.
+USER_ENVIRONMENT = as_environment(ServerMode.USER, PLACEHOLDER_KEYCLOAK)
 SECRET = 'non-secret-user-key-passphrase'
 WRONG = 'non-secret-wrong-passphrase'
 
@@ -50,10 +55,14 @@ def clean_environment(tmp_path: Annotated[Path, pytest.fixture],
 
 
 @pytest.fixture
-def settings() -> UserSettings:
-    user_settings = UserSettings()
-    user_settings.user_keys_dir.mkdir(parents=True)
-    return user_settings
+def settings(tmp_path: Annotated[Path, pytest.fixture]) -> UserSettings:
+    settings = user_settings(tmp_path / ServerMode.USER.default_working_dir)
+    _keys_dir(settings).mkdir(parents=True)
+    return settings
+
+
+def _keys_dir(settings: UserSettings) -> Path:
+    return settings.user_private_key_path.parent
 
 
 @pytest.fixture
@@ -61,7 +70,7 @@ def from_environment(
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> Callable[[str], Passphrase]:
     def configure(value: str) -> Passphrase:
         monkeypatch.setenv(PASSPHRASE_VARIABLE, value)
-        passphrase = configured_passphrase('')
+        passphrase = configured_passphrase(ServerMode.USER, None)
         assert passphrase is not None
         return passphrase
 
@@ -89,7 +98,7 @@ def _write_pair(settings: UserSettings, passphrase: str | None) -> PrivateKey:
 
 
 def _snapshot(settings: UserSettings) -> dict[str, bytes]:
-    return {path.name: path.read_bytes() for path in settings.user_keys_dir.iterdir()}
+    return {path.name: path.read_bytes() for path in _keys_dir(settings).iterdir()}
 
 
 def _assert_unlocks(settings: UserSettings, passphrase: str) -> None:
@@ -308,7 +317,7 @@ def test_generation_without_a_terminal_fails_and_creates_no_file(settings: UserS
     message = _fail_to_prepare(settings, source, ScriptedTerminal(attached=False))
 
     assert 'terminal' in message
-    assert list(settings.user_keys_dir.iterdir()) == []
+    assert list(_keys_dir(settings).iterdir()) == []
 
 
 def test_refused_consent_creates_no_file_and_warns_about_earlier_data(
@@ -322,7 +331,7 @@ def test_refused_consent_creates_no_file_and_warns_about_earlier_data(
     assert terminal.transcript.index(NEW_PAIR_WARNING) < terminal.transcript.index(CONSENT_PROMPT)
     assert NEW_PAIR_WARNING not in capsys.readouterr().out
     assert terminal.secret_prompts == []
-    assert list(settings.user_keys_dir.iterdir()) == []
+    assert list(_keys_dir(settings).iterdir()) == []
 
 
 def test_generation_uses_the_configured_source_without_asking_for_a_passphrase(
@@ -349,7 +358,7 @@ def test_generation_with_an_empty_configured_passphrase_fails_and_creates_no_fil
     message = _fail_to_prepare(settings, from_environment(''), ScriptedTerminal(lines=['yes']))
 
     assert PASSPHRASE_VARIABLE in message
-    assert list(settings.user_keys_dir.iterdir()) == []
+    assert list(_keys_dir(settings).iterdir()) == []
 
 
 def test_generation_asks_for_the_passphrase_twice_and_advises_a_password_manager(
@@ -372,7 +381,7 @@ def test_different_entries_create_no_file(settings: UserSettings) -> None:
     message = _fail_to_prepare(settings, None, terminal)
 
     _assert_no_secret(message)
-    assert list(settings.user_keys_dir.iterdir()) == []
+    assert list(_keys_dir(settings).iterdir()) == []
 
 
 def test_explicit_unencrypted_choice_warns_and_creates_an_unencrypted_key(
@@ -392,14 +401,14 @@ def test_empty_entry_without_the_unencrypted_choice_creates_no_file(settings: Us
 
     _fail_to_prepare(settings, None, terminal)
 
-    assert list(settings.user_keys_dir.iterdir()) == []
+    assert list(_keys_dir(settings).iterdir()) == []
 
 
 def test_failed_generation_removes_only_the_files_it_created(
         settings: UserSettings,
         from_environment: Callable[[str], Passphrase],
         monkeypatch: pytest.MonkeyPatch) -> None:
-    unrelated = settings.user_keys_dir / 'unrelated'
+    unrelated = _keys_dir(settings) / 'unrelated'
     unrelated.write_text('kept')
 
     async def fail_after_the_private_key(private_key_path: Path, *args: object,
@@ -411,7 +420,7 @@ def test_failed_generation_removes_only_the_files_it_created(
 
     _fail_to_prepare(settings, from_environment(SECRET), ScriptedTerminal(lines=['yes']))
 
-    assert sorted(path.name for path in settings.user_keys_dir.iterdir()) == ['unrelated']
+    assert sorted(path.name for path in _keys_dir(settings).iterdir()) == ['unrelated']
     assert unrelated.read_text() == 'kept'
 
 
@@ -425,7 +434,8 @@ def _user_key_paths(cwd: Path) -> tuple[Path, Path]:
 
 def test_command_without_a_terminal_does_not_read_a_pipe_with_text(tmp_path: Path) -> None:
     exit_code, output = run_service_command('user',
-                                            tmp_path, {},
+                                            tmp_path,
+                                            USER_ENVIRONMENT,
                                             stdin_text=f'yes\n{SECRET}\n{SECRET}\n')
 
     assert exit_code != 0
@@ -436,7 +446,7 @@ def test_command_without_a_terminal_does_not_read_a_pipe_with_text(tmp_path: Pat
 
 def test_command_with_redirected_output_shows_the_warning_at_the_terminal(tmp_path: Path) -> None:
     log = tmp_path / 'service.log'
-    session = TerminalSession('user', tmp_path, {}, output=log)
+    session = TerminalSession('user', tmp_path, USER_ENVIRONMENT, output=log)
     try:
         session.expect('cannot decrypt')
         session.expect(CONSENT_PROMPT)
@@ -450,7 +460,7 @@ def test_command_with_redirected_output_shows_the_warning_at_the_terminal(tmp_pa
 
 
 def test_command_generates_an_encrypted_pair_through_a_real_terminal(tmp_path: Path) -> None:
-    session = TerminalSession('user', tmp_path, {})
+    session = TerminalSession('user', tmp_path, USER_ENVIRONMENT)
     try:
         session.expect('cannot decrypt')
         session.expect(CONSENT_PROMPT)

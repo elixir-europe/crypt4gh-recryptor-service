@@ -12,8 +12,8 @@ import json
 from pathlib import Path
 from typing import Annotated, Any
 
-from crypt4gh_recryptor_service.openbao import (OpenBaoConfig,
-                                                OpenBaoConflict,
+from crypt4gh_recryptor_service.config import OpenBaoSettings
+from crypt4gh_recryptor_service.openbao import (OpenBaoConflict,
                                                 OpenBaoKv,
                                                 OpenBaoUnavailable,
                                                 OpenBaoUncertainWrite,
@@ -62,16 +62,15 @@ def token_file(tmp_path: Annotated[Path, pytest.fixture]) -> Path:
 
 
 @pytest.fixture
-def config(token_file: Annotated[Path, pytest.fixture]) -> OpenBaoConfig:
-    return OpenBaoConfig.model_validate({
-        'openbao_address': 'https://openbao.test',
-        'openbao_token_file': str(token_file),
-        'openbao_mount': 'recryptor',
-        'openbao_path_prefix': 'deployment',
-    })
+def config(token_file: Annotated[Path, pytest.fixture]) -> OpenBaoSettings:
+    return OpenBaoSettings(
+        address='https://openbao.test',
+        token_path=token_file,
+        mount='recryptor',
+        path_prefix='deployment')
 
 
-def _run(config: OpenBaoConfig,
+def _run(config: OpenBaoSettings,
          openbao: RecordedOpenBao,
          *calls: tuple[str, tuple[Any, ...]],
          between: Callable[[], None] = lambda: None) -> Any:
@@ -94,7 +93,7 @@ def _assert_no_disclosure(error: BaseException) -> None:
 
 
 def test_read_returns_the_latest_version_and_sends_the_token(
-        config: Annotated[OpenBaoConfig, pytest.fixture]) -> None:
+        config: Annotated[OpenBaoSettings, pytest.fixture]) -> None:
     openbao = RecordedOpenBao(_data(3, {'field': 'value'}))
 
     record = _run(config, openbao, ('read', ('claims/a',)))
@@ -105,7 +104,7 @@ def test_read_returns_the_latest_version_and_sends_the_token(
 
 
 def test_read_is_absent_only_when_openbao_confirms_no_metadata(
-        config: Annotated[OpenBaoConfig, pytest.fixture]) -> None:
+        config: Annotated[OpenBaoSettings, pytest.fixture]) -> None:
     openbao = RecordedOpenBao(httpx.Response(404), httpx.Response(404))
 
     assert _run(config, openbao, ('read', ('claims/a',))) is None
@@ -113,7 +112,7 @@ def test_read_is_absent_only_when_openbao_confirms_no_metadata(
 
 
 def test_record_created_between_the_reads_is_read_again(
-        config: Annotated[OpenBaoConfig, pytest.fixture]) -> None:
+        config: Annotated[OpenBaoSettings, pytest.fixture]) -> None:
     openbao = RecordedOpenBao(httpx.Response(404), httpx.Response(200), _data(1, {}))
 
     assert _run(config, openbao, ('read', ('claims/a',))) == VersionedData(1, {})
@@ -138,7 +137,7 @@ def test_record_created_between_the_reads_is_read_again(
         'timeout'
     ])
 def test_read_that_does_not_confirm_a_record_or_its_absence_is_unavailable(
-        config: Annotated[OpenBaoConfig, pytest.fixture], answers: list[Any]) -> None:
+        config: Annotated[OpenBaoSettings, pytest.fixture], answers: list[Any]) -> None:
     with pytest.raises(OpenBaoUnavailable) as error:
         _run(config, RecordedOpenBao(*answers), ('read', ('claims/a',)))
 
@@ -158,7 +157,7 @@ def test_read_that_does_not_confirm_a_record_or_its_absence_is_unavailable(
         _data(1, [MARKER]),
     ],
     ids=['not JSON', 'no metadata', 'data is a list', 'version is a string', 'record is a list'])
-def test_malformed_read_response_is_unavailable(config: Annotated[OpenBaoConfig, pytest.fixture],
+def test_malformed_read_response_is_unavailable(config: Annotated[OpenBaoSettings, pytest.fixture],
                                                 response: httpx.Response) -> None:
     with pytest.raises(OpenBaoUnavailable) as error:
         _run(config, RecordedOpenBao(response), ('read', ('claims/a',)))
@@ -167,7 +166,7 @@ def test_malformed_read_response_is_unavailable(config: Annotated[OpenBaoConfig,
 
 
 def test_write_sends_check_and_set_and_returns_the_new_version(
-        config: Annotated[OpenBaoConfig, pytest.fixture]) -> None:
+        config: Annotated[OpenBaoSettings, pytest.fixture]) -> None:
     openbao = RecordedOpenBao(_written(4))
 
     assert _run(config, openbao, ('write', ('claims/a', {'field': 'value'}, 3))) == 4
@@ -209,7 +208,7 @@ def test_write_sends_check_and_set_and_returns_the_new_version(
         'version is a string'
     ])
 def test_write_outcome_says_whether_the_write_may_have_been_committed(
-        config: Annotated[OpenBaoConfig,
+        config: Annotated[OpenBaoSettings,
                           pytest.fixture], answer: Any, outcome: type[Exception]) -> None:
     with pytest.raises((OpenBaoConflict, OpenBaoUnavailable)) as error:
         _run(config, RecordedOpenBao(answer), ('write', ('claims/a', {}, 0)))
@@ -222,7 +221,7 @@ def test_write_outcome_says_whether_the_write_may_have_been_committed(
 @pytest.mark.parametrize(
     'operation, args', [('read', ('claims/a',)), ('write', ('claims/a', {}, 0))],
     ids=['read', 'write'])
-def test_unusable_token_file_sends_nothing_and_commits_nothing(config: Annotated[OpenBaoConfig,
+def test_unusable_token_file_sends_nothing_and_commits_nothing(config: Annotated[OpenBaoSettings,
                                                                                  pytest.fixture],
                                                                token_file: Annotated[
                                                                    Path, pytest.fixture],
@@ -243,7 +242,7 @@ def test_unusable_token_file_sends_nothing_and_commits_nothing(config: Annotated
 
 
 def test_token_file_is_read_again_for_each_request(
-        config: Annotated[OpenBaoConfig,
+        config: Annotated[OpenBaoSettings,
                           pytest.fixture], token_file: Annotated[Path, pytest.fixture]) -> None:
     openbao = RecordedOpenBao(_data(1, {}), _data(1, {}))
     read = ('read', ('claims/a',))
@@ -256,7 +255,7 @@ def test_token_file_is_read_again_for_each_request(
 
 @pytest.mark.parametrize('path', ['', '../keycloak', 'claims/', '/claims/a', 'claims/a?x=1'])
 def test_record_path_outside_the_namespace_is_refused_before_any_request(
-        config: Annotated[OpenBaoConfig, pytest.fixture], path: str) -> None:
+        config: Annotated[OpenBaoSettings, pytest.fixture], path: str) -> None:
     openbao = RecordedOpenBao()
 
     with pytest.raises(ValueError):
@@ -266,7 +265,8 @@ def test_record_path_outside_the_namespace_is_refused_before_any_request(
 
 
 @pytest.mark.parametrize('stored', [{}, {'client_secret': ''}, {'client_secret': 7}])
-def test_missing_or_unusable_secret_is_unavailable(config: Annotated[OpenBaoConfig, pytest.fixture],
+def test_missing_or_unusable_secret_is_unavailable(config: Annotated[OpenBaoSettings,
+                                                                     pytest.fixture],
                                                    stored: dict[str, Any]) -> None:
     with pytest.raises(OpenBaoUnavailable):
         _run(config,

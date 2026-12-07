@@ -11,7 +11,7 @@ from crypt4gh_recryptor_service.compute_store import (canonical_public_key,
                                                       IssuedKey,
                                                       KeypairMaterial,
                                                       UnknownComputeKey)
-from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
+from crypt4gh_recryptor_service.config import ServerMode
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair_material,
                                               crypt4gh_recrypt_header_with_key_material,
                                               decode_header_payload,
@@ -34,8 +34,8 @@ def compute_store(request: Request) -> ComputeStore:
     return request.state.compute_store
 
 
-async def generate_compute_keypair(settings: ComputeSettings, passphrase: str) -> KeypairMaterial:
-    return await crypt4gh_generate_keypair_material(passphrase, settings.private_key_comment)
+async def generate_compute_keypair(comment: str, passphrase: str) -> KeypairMaterial:
+    return await crypt4gh_generate_keypair_material(passphrase, comment)
 
 
 @public_router.get('/info')

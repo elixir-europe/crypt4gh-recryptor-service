@@ -21,6 +21,7 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service import user_server
 from crypt4gh_recryptor_service.config import ServerMode
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
+from crypt4gh_recryptor_service.passphrase import passphrase_variable
 import httpx
 from nacl.public import PrivateKey
 import pytest
@@ -58,7 +59,8 @@ CLIENT_SECRET = 'test-compute-client-secret'
 USERNAME = 'test-user'
 PASSWORD = 'test-password'
 GALAXY_ORIGIN = 'https://galaxy.example.org'
-PASSPHRASE_VARIABLE = 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE'
+COMPUTE_PASSPHRASE_VARIABLE = passphrase_variable(ServerMode.COMPUTE)
+USER_PASSPHRASE_VARIABLE = passphrase_variable(ServerMode.USER)
 
 # A realm import that defines clientScopes gets none of Keycloak's built-in scopes, so define
 # basic here. Since Keycloak 25 it adds the sub claim, which compute requires.
@@ -481,11 +483,11 @@ def compute_openbao(tmp_path: Path, tls) -> Iterator[dict[str, str]]:
         with running_openbao(tmp_path / 'openbao', tls) as openbao:
             token_file = openbao.provision(CLIENT_SECRET)
             yield {
-                'openbao_address': openbao.address,
-                'openbao_ca': str(tls.ca),
-                'openbao_token_file': str(token_file),
-                'openbao_mount': OPENBAO_MOUNT,
-                'openbao_path_prefix': OPENBAO_PATH_PREFIX,
+                'openbao.address': openbao.address,
+                'openbao.ca_path': str(tls.ca),
+                'openbao.token_path': str(token_file),
+                'openbao.mount': OPENBAO_MOUNT,
+                'openbao.path_prefix': OPENBAO_PATH_PREFIX,
             }
     except PrerequisiteError as error:
         pytest.fail(f'OpenBao: {error}; check the documented prerequisites', pytrace=False)
@@ -511,20 +513,20 @@ def _compute_listener(tmp_path: Path,
                       pulsar_port: int,
                       openbao_settings: dict[str, str]) -> Iterator[str]:
     settings = {
-        'pulsar_host': '127.0.0.1',
-        'pulsar_port': str(pulsar_port),
-        'pulsar_client_certificate': str(tls.client_certificate),
-        'keycloak_introspection_url': f'{issuer}/protocol/openid-connect/token/introspect',
-        'keycloak_ca': str(tls.ca),
-        'keycloak_issuer': issuer,
-        'keycloak_audience': COMPUTE_CLIENT,
-        'keycloak_client_id': COMPUTE_CLIENT,
+        'pulsar.host': '127.0.0.1',
+        'pulsar.port': str(pulsar_port),
+        'pulsar.client_certificate_path': str(tls.client_certificate),
+        'keycloak.introspection_url': f'{issuer}/protocol/openid-connect/token/introspect',
+        'keycloak.ca_path': str(tls.ca),
+        'keycloak.issuer': issuer,
+        'keycloak.audience': COMPUTE_CLIENT,
+        'keycloak.client_id': COMPUTE_CLIENT,
     } | openbao_settings
     process = start_service_command(
         tmp_path,
         'compute',
-        environment_without_settings() | as_environment(settings) |
-        {PASSPHRASE_VARIABLE: 'test-compute-passphrase'},
+        environment_without_settings() | as_environment(ServerMode.COMPUTE, settings) |
+        {COMPUTE_PASSPHRASE_VARIABLE: 'test-compute-passphrase'},
         subprocess.DEVNULL)
     url = f'https://127.0.0.1:{public_port}'
     try:
@@ -585,16 +587,16 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                 tls,
                 {
                     'port': user_port,
-                    'compute_host': '127.0.0.1',
-                    'compute_port': compute_port,
+                    'compute.host': '127.0.0.1',
+                    'compute.port': compute_port,
                     'allowed_origins': [GALAXY_ORIGIN],
                 })
             settings = {
-                'keycloak_issuer': issuer,
-                'keycloak_client_id': PUBLIC_CLIENT,
-                'keycloak_callback_url': callback,
-                'keycloak_ca': str(tls.ca),
-                'compute_ca': str(tls.ca)
+                'keycloak.issuer': issuer,
+                'keycloak.client_id': PUBLIC_CLIENT,
+                'keycloak.callback_url': callback,
+                'keycloak.ca_path': str(tls.ca),
+                'compute.ca_path': str(tls.ca)
             }
             with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, settings) as user_settings:
                 asyncio.run(
@@ -632,8 +634,7 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                             assert 'Sign-in complete' in result
 
                             page.route(
-                                f'{GALAXY_ORIGIN}/',
-                                lambda route: route.fulfill(
+                                f'{GALAXY_ORIGIN}/', lambda route: route.fulfill(
                                     status=200, content_type='text/html', body='<html></html>'))
                             page.goto(f'{GALAXY_ORIGIN}/')
                             session_key = os.urandom(32)
@@ -698,15 +699,15 @@ def test_production_browser_launch_with_manual_sign_in(tmp_path, tls, monkeypatc
                                 tls,
                                 {
                                     'port': user_port,
-                                    'compute_host': '127.0.0.1',
-                                    'compute_port': compute_port,
+                                    'compute.host': '127.0.0.1',
+                                    'compute.port': compute_port,
                                 })
             settings = {
-                'keycloak_issuer': issuer,
-                'keycloak_client_id': PUBLIC_CLIENT,
-                'keycloak_callback_url': callback,
-                'keycloak_ca': str(tls.ca),
-                'compute_ca': str(tls.ca)
+                'keycloak.issuer': issuer,
+                'keycloak.client_id': PUBLIC_CLIENT,
+                'keycloak.callback_url': callback,
+                'keycloak.ca_path': str(tls.ca),
+                'compute.ca_path': str(tls.ca)
             }
             with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, settings) as user_settings:
                 asyncio.run(
@@ -718,8 +719,8 @@ def test_production_browser_launch_with_manual_sign_in(tmp_path, tls, monkeypatc
                 session_key = os.urandom(32)
                 payload = {'crypt4gh_header': header_for(public_key, session_key)}
                 environment = (
-                    environment_without_settings() | as_environment(settings) | {
-                        PASSPHRASE_VARIABLE: ''
+                    environment_without_settings() | as_environment(ServerMode.USER, settings) | {
+                        USER_PASSPHRASE_VARIABLE: ''
                     })
                 with manual_user_service(tmp_path, environment) as (process, fallback):
                     with tls_client(tls, timeout=2) as client:

@@ -16,6 +16,8 @@ from crypt4gh_recryptor_service.cert import setup_ssl_cert
 from crypt4gh_recryptor_service.config import UserSettings
 import pytest
 
+from service_settings import user_settings
+
 STAND_IN = """#!/bin/sh
 echo "$*" >> "{log}"
 if [ "$1" = "-cert-file" ]; then
@@ -44,10 +46,7 @@ def mkcert_calls(tmp_path: Annotated[Path, pytest.fixture],
 @pytest.fixture
 def settings(tmp_path: Annotated[Path, pytest.fixture],
              monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> UserSettings:
-    monkeypatch.chdir(tmp_path)
-    user_settings = UserSettings()
-    user_settings.cert_dir.mkdir(parents=True)
-    return user_settings
+    return user_settings(tmp_path / 'working-dir')
 
 
 def _mode(path: Path) -> int:
@@ -59,8 +58,10 @@ def test_new_leaf_certificate_and_key_are_private(
         mkcert_calls: Annotated[Path, pytest.fixture]) -> None:
     certfile, keyfile = setup_ssl_cert(settings)
 
-    assert (certfile, keyfile) == (settings.certfile_path, settings.keyfile_path)
+    assert (certfile, keyfile) == (settings.cert_path, settings.key_path)
+    assert certfile.is_relative_to(settings.working_dir)
     assert _mode(certfile) == 0o600 and _mode(keyfile) == 0o600
+    assert _mode(certfile.parent) == 0o700
     assert mkcert_calls.read_text().splitlines() == [
         '-install',
         f'-cert-file {certfile} -key-file {keyfile} {settings.host}',
@@ -70,7 +71,8 @@ def test_new_leaf_certificate_and_key_are_private(
 def test_existing_leaf_certificate_and_key_are_kept_and_made_private(
         settings: Annotated[UserSettings, pytest.fixture],
         mkcert_calls: Annotated[Path, pytest.fixture]) -> None:
-    for path in (settings.certfile_path, settings.keyfile_path):
+    for path in (settings.cert_path, settings.key_path):
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f'existing {path.name}\n')
         path.chmod(0o644)
 

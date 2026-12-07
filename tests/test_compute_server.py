@@ -1,77 +1,75 @@
-"""Unit tests for validating the compute listener settings."""
+"""Unit tests for the settings of the compute listeners."""
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Annotated, Callable
 
-from crypt4gh_recryptor_service.compute_server import ComputeListenersConfig
+from crypt4gh_recryptor_service.config import ComputeSettings, PulsarSettings
+from crypt4gh_recryptor_service.settings_types import WORKING_DIR_CONTEXT
 from cryptography.hazmat.primitives import serialization
 from pydantic import ValidationError
 import pytest
 
+from service_settings import as_yaml_mapping, placeholder_compute_settings
 from tls_certificates import TlsMaterial
 
-ListenerSettings = dict[str, object]
+PulsarValues = dict[str, object]
 
 
 @pytest.fixture
-def listener_settings(tls: Annotated[TlsMaterial, pytest.fixture]) -> ListenerSettings:
+def pulsar_values(tls: Annotated[TlsMaterial, pytest.fixture]) -> PulsarValues:
     return {
-        'use_https': True,
         'host': '127.0.0.1',
-        'port': 61358,
-        'certfile_path': tls.server_certificate,
-        'keyfile_path': tls.server_key,
-        'pulsar_host': '127.0.0.1',
-        'pulsar_port': 61359,
-        'pulsar_client_certificate': str(tls.client_certificate),
+        'port': 61359,
+        'client_certificate_path': str(tls.client_certificate),
     }
 
 
-def _validate(settings: ListenerSettings, **overrides: object) -> ComputeListenersConfig:
-    return ComputeListenersConfig.model_validate(SimpleNamespace(**settings | overrides))
+def _validate(values: PulsarValues, **overrides: object) -> PulsarSettings:
+    return PulsarSettings.model_validate(
+        values | overrides, context={WORKING_DIR_CONTEXT: Path('/nonexistent')})
 
 
-def _rejection(settings: ListenerSettings, **overrides: object) -> ValidationError:
+def _rejection(values: PulsarValues, **overrides: object) -> ValidationError:
     with pytest.raises(ValidationError) as error:
-        _validate(settings, **overrides)
+        _validate(values, **overrides)
     return error.value
 
 
-def test_valid_settings_are_accepted(
+def test_valid_settings_load_the_pinned_certificate(
         tls: Annotated[TlsMaterial, pytest.fixture],
-        listener_settings: Annotated[ListenerSettings, pytest.fixture]) -> None:
-    config = _validate(listener_settings)
+        pulsar_values: Annotated[PulsarValues, pytest.fixture]) -> None:
+    pulsar = _validate(pulsar_values)
 
-    assert config.pulsar_client_certificate.public_bytes(
+    assert pulsar.client_certificate.public_bytes(
         serialization.Encoding.PEM) == tls.client_certificate.read_bytes()
 
 
 @pytest.mark.parametrize('setting, value',
                          [
-                             ('use_https', False),
                              ('host', ' '),
                              ('port', 0),
                              ('port', 65536),
-                             ('pulsar_host', ''),
-                             ('pulsar_port', -1),
-                             ('pulsar_port', 'not-a-port'),
-                             ('pulsar_client_certificate', ''),
-                             ('certfile_path', 'missing.pem'),
+                             ('port', 'not-a-port'),
+                             ('client_certificate_path', ''),
+                             ('client_certificate_path', 'missing.pem'),
                          ])
-def test_invalid_setting_is_named(listener_settings: Annotated[ListenerSettings, pytest.fixture],
+def test_invalid_setting_is_named(pulsar_values: Annotated[PulsarValues, pytest.fixture],
                                   setting: str,
                                   value: object) -> None:
-    error = _rejection(listener_settings, **{setting: value})
+    error = _rejection(pulsar_values, **{setting: value})
 
     assert [problem['loc'] for problem in error.errors()] == [(setting,)]
 
 
-def test_listeners_must_use_different_ports(
-        listener_settings: Annotated[ListenerSettings, pytest.fixture]) -> None:
-    error = _rejection(listener_settings, pulsar_port=listener_settings['port'])
+def test_listeners_must_use_different_ports(tmp_path: Annotated[Path, pytest.fixture],
+                                            tls: Annotated[TlsMaterial, pytest.fixture]) -> None:
+    values = placeholder_compute_settings(tmp_path, tls) | {'port': 61359, 'pulsar.port': 61359}
 
-    assert 'pulsar_port must differ from port' in str(error)
+    with pytest.raises(ValidationError) as error:
+        ComputeSettings.model_validate(
+            as_yaml_mapping(values), context={WORKING_DIR_CONTEXT: tmp_path})
+
+    assert 'pulsar.port must differ from port' in str(error.value)
 
 
 def _bundle(tls: TlsMaterial) -> Path:
@@ -92,11 +90,11 @@ def _bundle(tls: TlsMaterial) -> Path:
     ])
 def test_pinned_certificate_must_be_a_single_client_leaf(tls: Annotated[TlsMaterial,
                                                                         pytest.fixture],
-                                                         listener_settings: Annotated[
-                                                             ListenerSettings, pytest.fixture],
+                                                         pulsar_values: Annotated[PulsarValues,
+                                                                                  pytest.fixture],
                                                          certificate: Callable[[TlsMaterial], Path],
                                                          message: str) -> None:
-    error = _rejection(listener_settings, pulsar_client_certificate=str(certificate(tls)))
+    error = _rejection(pulsar_values, client_certificate_path=str(certificate(tls)))
 
-    assert [problem['loc'] for problem in error.errors()] == [('pulsar_client_certificate',)]
+    assert [problem['loc'] for problem in error.errors()] == [('client_certificate_path',)]
     assert message in str(error)

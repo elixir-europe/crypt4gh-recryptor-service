@@ -2,60 +2,29 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from functools import partial
 import ssl
-from typing import Annotated, AsyncIterator, Callable, Literal
+from typing import AsyncIterator, Callable
 
 from crypt4gh_recryptor_service.app import create_app
-from crypt4gh_recryptor_service.cert import PinnedClientCertificate
 from crypt4gh_recryptor_service.compute import (generate_compute_keypair,
                                                 internal_router,
                                                 public_router)
-from crypt4gh_recryptor_service.compute_auth import KeycloakConfig, KeycloakIntrospector
+from crypt4gh_recryptor_service.compute_auth import KeycloakIntrospector
 from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
-from crypt4gh_recryptor_service.config import ComputeSettings
-from crypt4gh_recryptor_service.openbao import OpenBaoConfig, OpenBaoKv, OpenBaoUnavailable
+from crypt4gh_recryptor_service.config import ComputeKeycloakSettings, ComputeSettings
+from crypt4gh_recryptor_service.openbao import OpenBaoKv, OpenBaoUnavailable
 from crypt4gh_recryptor_service.passphrase_check import (check_compute_passphrase,
                                                          PassphraseCheckFailed)
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from fastapi import FastAPI
-from pydantic import BaseModel, ConfigDict, Field, FilePath, model_validator, StringConstraints
-from pydantic_core import InitErrorDetails, PydanticCustomError, ValidationError
+from pydantic import SecretStr
 from starlette.types import Lifespan
 import uvicorn
 
 KEYCLOAK_SECRET_PATH = 'keycloak'
 KEYCLOAK_SECRET_FIELD = 'client_secret'
-_KEYCLOAK_SETTINGS = ('keycloak_introspection_url',
-                      'keycloak_ca',
-                      'keycloak_issuer',
-                      'keycloak_audience',
-                      'keycloak_client_id')
-
-Host = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-Port = Annotated[int, Field(ge=1, le=65535)]
-
-
-class ComputeListenersConfig(BaseModel):
-    """Validated settings for the public and the Pulsar HTTPS listeners."""
-    model_config = ConfigDict(frozen=True, from_attributes=True, hide_input_in_errors=True)
-
-    use_https: Literal[True]
-    host: Host
-    port: Port
-    certfile_path: FilePath
-    keyfile_path: FilePath
-    pulsar_host: Host
-    pulsar_port: Port
-    pulsar_client_certificate: PinnedClientCertificate
-
-    @model_validator(mode='after')
-    def _ports_differ(self) -> 'ComputeListenersConfig':
-        if self.pulsar_port == self.port:
-            raise ValueError('pulsar_port must differ from port')
-        return self
 
 
 def _trust_pinned_certificate_only(certificate: x509.Certificate,
@@ -73,10 +42,12 @@ class ComputeStartupError(Exception):
     pass
 
 
-def _public_lifespan(keycloak: KeycloakConfig, store: ComputeStore) -> Lifespan[FastAPI]:
+def _public_lifespan(keycloak: ComputeKeycloakSettings,
+                     client_secret: SecretStr,
+                     store: ComputeStore) -> Lifespan[FastAPI]:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[dict]:
-        async with KeycloakIntrospector.connect(keycloak) as introspector:
+        async with KeycloakIntrospector.connect(keycloak, client_secret) as introspector:
             yield {'keycloak_introspector': introspector, 'compute_store': store}
 
     return lifespan
@@ -90,8 +61,11 @@ def _internal_lifespan(store: ComputeStore) -> Lifespan[FastAPI]:
     return lifespan
 
 
-def _public_app(keycloak: KeycloakConfig, store: ComputeStore, passphrase: str) -> FastAPI:
-    app = create_app(lifespan=_public_lifespan(keycloak, store))
+def _public_app(keycloak: ComputeKeycloakSettings,
+                client_secret: SecretStr,
+                store: ComputeStore,
+                passphrase: str) -> FastAPI:
+    app = create_app(lifespan=_public_lifespan(keycloak, client_secret, store))
     app.state.private_key_passphrase = passphrase
     app.include_router(public_router)
     return app
@@ -105,64 +79,54 @@ def _internal_app(store: ComputeStore, passphrase: str) -> FastAPI:
     return app
 
 
-def _public_server(config: ComputeListenersConfig,
-                   keycloak: KeycloakConfig,
+def _public_server(settings: ComputeSettings,
+                   client_secret: SecretStr,
                    store: ComputeStore,
                    passphrase: str) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
-            _public_app(keycloak, store, passphrase),
-            host=config.host,
-            port=config.port,
-            ssl_certfile=config.certfile_path,
-            ssl_keyfile=config.keyfile_path,
+            _public_app(settings.keycloak, client_secret, store, passphrase),
+            host=settings.host,
+            port=settings.port,
+            ssl_certfile=settings.cert_path,
+            ssl_keyfile=settings.key_path,
         ))
 
 
-def _internal_server(config: ComputeListenersConfig, store: ComputeStore,
+def _internal_server(settings: ComputeSettings, store: ComputeStore,
                      passphrase: str) -> uvicorn.Server:
     return uvicorn.Server(
         uvicorn.Config(
             _internal_app(store, passphrase),
-            host=config.pulsar_host,
-            port=config.pulsar_port,
-            ssl_certfile=config.certfile_path,
-            ssl_keyfile=config.keyfile_path,
+            host=settings.pulsar.host,
+            port=settings.pulsar.port,
+            ssl_certfile=settings.cert_path,
+            ssl_keyfile=settings.key_path,
             ssl_cert_reqs=ssl.CERT_REQUIRED,
             ssl_context_factory=partial(_trust_pinned_certificate_only,
-                                        config.pulsar_client_certificate),
+                                        settings.pulsar.client_certificate),
         ))
-
-
-def _reject_local_client_secret(settings: ComputeSettings) -> None:
-    if settings.keycloak_client_secret:
-        raise ValidationError.from_exception_data(
-            'ComputeSettings',
-            [
-                InitErrorDetails(
-                    type=PydanticCustomError(
-                        'secret_in_openbao',
-                        'must be provisioned in OpenBao, not configured locally'),
-                    loc=('keycloak_client_secret',),
-                    input='')
-            ])
 
 
 def _key_policy(settings: ComputeSettings) -> KeyPolicy:
     return KeyPolicy(
-        key_id_prefix=settings.compute_key_id_prefix,
-        lifetime=timedelta(seconds=settings.compute_key_expiration_delta_secs),
-        minimum_remaining=timedelta(seconds=settings.compute_key_min_expiration_delta_req))
+        key_id_prefix=settings.keys.id_prefix,
+        lifetime=settings.keys.lifetime,
+        minimum_remaining=settings.keys.min_remaining)
 
 
-async def _keycloak_config(settings: ComputeSettings, kv: OpenBaoKv) -> KeycloakConfig:
+async def _keycloak_client_secret(kv: OpenBaoKv) -> SecretStr:
     try:
-        client_secret = await kv.read_secret(KEYCLOAK_SECRET_PATH, KEYCLOAK_SECRET_FIELD)
+        return SecretStr(await kv.read_secret(KEYCLOAK_SECRET_PATH, KEYCLOAK_SECRET_FIELD))
     except OpenBaoUnavailable:
         raise ComputeStartupError(
             'Unable to read the Keycloak client secret from OpenBao') from None
-    values = {name: getattr(settings, name) for name in _KEYCLOAK_SETTINGS}
-    return KeycloakConfig.model_validate(values | {'keycloak_client_secret': client_secret})
+
+
+def _require_tls_files(settings: ComputeSettings) -> None:
+    missing = [str(path) for path in (settings.cert_path, settings.key_path) if not path.is_file()]
+    if missing:
+        raise ComputeStartupError(f'TLS files are missing after TLS setup: {", ".join(missing)}')
 
 
 def _no_tls_setup() -> None:
@@ -178,26 +142,23 @@ async def compute_servers(
 
     OpenBao must supply the Keycloak client secret, and the passphrase must unlock the passphrase
     check record. Only then does prepare_tls run, so that mkcert does not run for a startup that
-    fails. The listener settings are validated after prepare_tls, because they name its
-    certificate files. Raises ValidationError for invalid settings and ComputeStartupError for a
-    failed check. No listener accepts requests before all checks succeed.
+    fails. Raises ComputeStartupError for a failed check. No listener accepts requests before all
+    checks succeed.
     """
-    openbao = OpenBaoConfig.model_validate(settings)
-    _reject_local_client_secret(settings)
-    async with OpenBaoKv.connect(openbao) as kv:
-        keycloak = await _keycloak_config(settings, kv)
+    async with OpenBaoKv.connect(settings.openbao) as kv:
+        client_secret = await _keycloak_client_secret(kv)
         try:
             await check_compute_passphrase(kv, passphrase)
         except PassphraseCheckFailed as error:
             raise ComputeStartupError(str(error)) from None
         prepare_tls()
-        config = ComputeListenersConfig.model_validate(settings)
+        _require_tls_files(settings)
         store = ComputeStore(kv,
                              _key_policy(settings),
-                             partial(generate_compute_keypair, settings, passphrase))
+                             partial(generate_compute_keypair, settings.keys.comment, passphrase))
         yield [
-            _public_server(config, keycloak, store, passphrase),
-            _internal_server(config, store, passphrase)
+            _public_server(settings, client_secret, store, passphrase),
+            _internal_server(settings, store, passphrase)
         ]
 
 

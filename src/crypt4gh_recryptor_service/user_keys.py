@@ -8,10 +8,10 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path
 
-from crypt4gh_recryptor_service.config import UserSettings
+from crypt4gh_recryptor_service.config import ServerMode, UserSettings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh_inspect_keypair
 from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
-from crypt4gh_recryptor_service.passphrase import Passphrase, UNATTENDED_SOURCES_GUIDANCE
+from crypt4gh_recryptor_service.passphrase import Passphrase, unattended_sources_guidance
 from crypt4gh_recryptor_service.terminal import Terminal, TerminalInputError
 
 MAX_PASSPHRASE_ATTEMPTS = 3
@@ -50,7 +50,7 @@ async def prepare_user_keys(settings: UserSettings,
                                          public_key,
                                          configured,
                                          terminal,
-                                         settings.private_key_comment)
+                                         settings.keys.comment)
         elif len(present) == 1:
             [missing] = [path for path in (private_key, public_key) if path not in present]
             raise UserKeyStartupError(
@@ -105,7 +105,7 @@ async def _validate(private_key: Path,
     if not terminal.available():
         raise UserKeyStartupError(
             f'The user private key {private_key} is encrypted, and no terminal is attached to '
-            f'ask for its passphrase. {UNATTENDED_SOURCES_GUIDANCE}')
+            f'ask for its passphrase. {unattended_sources_guidance(ServerMode.USER)}')
     for _ in range(MAX_PASSPHRASE_ATTEMPTS):
         typed = terminal.read_secret(PASSPHRASE_PROMPT)
         status = await _inspect(private_key, public_key, typed)

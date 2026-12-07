@@ -24,7 +24,7 @@ from typing import Annotated, cast, Iterator, NamedTuple
 
 from crypt4gh_recryptor_service.compute_server import compute_servers, ComputeStartupError
 from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
-from crypt4gh_recryptor_service.passphrase import PASSPHRASE_VARIABLE
+from crypt4gh_recryptor_service.passphrase import passphrase_variable
 from crypt4gh_recryptor_service.passphrase_check import CHECK_RECORD_PATH
 from cryptography.hazmat.primitives import serialization
 import httpx
@@ -89,11 +89,11 @@ def keycloak(
 
 def openbao_settings(openbao: OpenBaoServer, token_file: Path) -> dict[str, str]:
     return {
-        'openbao_address': openbao.address,
-        'openbao_ca': str(openbao.tls.ca),
-        'openbao_token_file': str(token_file),
-        'openbao_mount': MOUNT,
-        'openbao_path_prefix': PATH_PREFIX,
+        'openbao.address': openbao.address,
+        'openbao.ca_path': str(openbao.tls.ca),
+        'openbao.token_path': str(token_file),
+        'openbao.mount': MOUNT,
+        'openbao.path_prefix': PATH_PREFIX,
     }
 
 
@@ -109,9 +109,9 @@ def compute(
     public, pulsar = free_port(), free_port(openbao.port)
     state = write_service_state(tmp_path, ServerMode.COMPUTE, tls, {'port': public})
     values = {
-        'pulsar_host': '127.0.0.1',
-        'pulsar_port': str(pulsar),
-        'pulsar_client_certificate': str(tls.client_certificate),
+        'pulsar.host': '127.0.0.1',
+        'pulsar.port': str(pulsar),
+        'pulsar.client_certificate_path': str(tls.client_certificate),
     } | keycloak_settings(keycloak, tls) | openbao_settings(openbao, service_token_file)
     with loaded_settings(tmp_path, ServerMode.COMPUTE, monkeypatch, values) as settings:
         with serving_compute(cast(ComputeSettings, settings)):
@@ -159,9 +159,9 @@ def _compute_values(tls: TlsMaterial,
                     token_file: Path) -> dict[str, str]:
     return {
         'port': str(public),
-        'pulsar_host': '127.0.0.1',
-        'pulsar_port': str(pulsar),
-        'pulsar_client_certificate': str(tls.client_certificate),
+        'pulsar.host': '127.0.0.1',
+        'pulsar.port': str(pulsar),
+        'pulsar.client_certificate_path': str(tls.client_certificate),
     } | keycloak_settings(keycloak, tls) | openbao_settings(openbao, token_file)
 
 
@@ -232,14 +232,14 @@ def test_startup_fails_closed_without_the_keycloak_client_secret(
                     'policies': ['default']
                 }).json()['auth']['client_token']
         token_file.write_text(token)
-        values['openbao_token_file'] = str(token_file)
+        values['openbao.token_path'] = str(token_file)
     elif secret_state == 'malformed':
         assert openbao.write_secret('keycloak', {'other_field': 'value'}).status_code == 200
     else:
         other_ca = tmp_path / 'other-ca.pem'
         other_ca.write_bytes(CertificateAuthority().certificate.public_bytes(
             serialization.Encoding.PEM))
-        values['openbao_ca'] = str(other_ca)
+        values['openbao.ca_path'] = str(other_ca)
 
     message = _startup_error(tmp_path, monkeypatch, tls, values)
 
@@ -270,7 +270,9 @@ def test_service_policy_allows_only_claim_records_the_passphrase_check_and_the_c
     assert _service_status(openbao, token, 'GET', f'{data}/keycloak') == 200
     assert _service_status(openbao, token, 'POST', f'{data}/{CHECK_RECORD_PATH}', record) == 200
     assert _service_status(openbao, token, 'GET', f'{data}/{CHECK_RECORD_PATH}') == 200
-    assert _service_status(openbao, token, 'GET',
+    assert _service_status(openbao,
+                           token,
+                           'GET',
                            f'{MOUNT}/metadata/{PATH_PREFIX}/{CHECK_RECORD_PATH}') == 200
 
     denied = [
@@ -282,13 +284,14 @@ def test_service_policy_allows_only_claim_records_the_passphrase_check_and_the_c
         ('GET', f'{MOUNT}/data/other-deployment/claims/{"a" * 64}', None),
         ('POST', f'{MOUNT}/data/other-deployment/claims/{"a" * 64}', record),
         ('GET', f'{data}/other', None),
-        ('POST', f'{data}/{CHECK_RECORD_PATH}', {
-            'options': {
-                'cas': 1
-            }, 'data': {
-                'synthetic': 'replacement'
-            }
-        }),
+        ('POST',
+         f'{data}/{CHECK_RECORD_PATH}', {
+             'options': {
+                 'cas': 1
+             }, 'data': {
+                 'synthetic': 'replacement'
+             }
+         }),
         ('DELETE', f'{data}/{CHECK_RECORD_PATH}', None),
         ('DELETE', f'{MOUNT}/metadata/{PATH_PREFIX}/{CHECK_RECORD_PATH}', None),
         ('DELETE', f'{claims}/{"a" * 64}', None),
@@ -447,9 +450,10 @@ class ComputeProcesses:
     def start(self, count: int) -> None:
         for _ in range(count):
             public = free_port()
-            env = environment_without_settings() | as_environment(self.values | {
-                'port': str(public), 'pulsar_port': str(free_port(public))
-            }) | {PASSPHRASE_VARIABLE: PASSPHRASE}
+            ports = {'port': str(public), 'pulsar.port': str(free_port(public))}
+            settings = as_environment(ServerMode.COMPUTE, self.values | ports)
+            passphrase = {passphrase_variable(ServerMode.COMPUTE): PASSPHRASE}
+            env = environment_without_settings() | settings | passphrase
             process = start_service_command(self.tmp_path, 'compute', env, subprocess.DEVNULL)
             self.processes.append(process)
             self.urls.append(f'https://127.0.0.1:{public}')
@@ -550,9 +554,7 @@ def test_concurrent_rotation_keeps_every_issued_pair_and_its_expiration(
         processes: Annotated[ComputeProcesses, pytest.fixture],
         openbao: Annotated[OpenBaoServer, pytest.fixture]) -> None:
     # Pairs meet the 60 s minimum for their first 2 s, so a later request rotates.
-    processes.values |= {
-        'compute_key_expiration_delta_secs': '62', 'compute_key_min_expiration_delta_req': '60'
-    }
+    processes.values |= {'keys.lifetime_secs': '62', 'keys.min_remaining_secs': '60'}
     user_key = PrivateKey.generate()
     key = public_key_pem(user_key)
     processes.start(2)

@@ -19,12 +19,12 @@ import time
 from typing import Annotated, cast, Iterator, NamedTuple
 
 from crypt4gh_recryptor_service import compute_server
-from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
+from crypt4gh_recryptor_service.config import ComputeSettings, environment_name, ServerMode
+from crypt4gh_recryptor_service.passphrase import passphrase_variable
 from crypt4gh_recryptor_service.passphrase_check import check_compute_passphrase, CHECK_RECORD_PATH
 import httpx
 from nacl.public import PrivateKey
 import pytest
-import yaml
 
 from compute_harness import (ACCESS_TOKEN,
                              AUTHORIZATION,
@@ -35,6 +35,7 @@ from compute_harness import (ACCESS_TOKEN,
                              request_compute_key,
                              serving_compute)
 from crypt4gh_test_data import header_for, public_key_from_pem, public_key_pem, session_keys
+from fenced_service import run_service_command
 from local_services import (bound_to_process_streams,
                             captured_output,
                             cors_preflight,
@@ -42,18 +43,18 @@ from local_services import (bound_to_process_streams,
                             start_service_command,
                             stop_process_group,
                             tls_client)
-from fenced_service import run_service_command
 from openbao_double import MockOpenBao, MOUNT, PATH_PREFIX, SERVICE_TOKEN
 from service_settings import (as_environment,
                               environment_without_settings,
                               loaded_settings,
+                              update_yaml,
                               write_service_state)
 from tls_certificates import (CertificateAuthority,
                               TlsMaterial,
                               trusted_certificate_pem,
                               write_identity)
 
-PASSPHRASE_VARIABLE = 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE'
+PASSPHRASE_VARIABLE = passphrase_variable(ServerMode.COMPUTE)
 
 
 class Ports(NamedTuple):
@@ -202,22 +203,21 @@ def settings_values(
         pinned_certificate: Annotated[Path, pytest.fixture],
         settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
     return {
-        'dev_mode': 'false',
-        'pulsar_host': '127.0.0.1',
-        'pulsar_port': str(ports.pulsar),
-        'pulsar_client_certificate': str(pinned_certificate),
-        'openbao_address': mock_openbao.base_url,
-        'openbao_ca': str(tls.ca),
-        'openbao_token_file': str(token_file),
-        'openbao_mount': MOUNT,
-        'openbao_path_prefix': PATH_PREFIX,
+        'pulsar.host': '127.0.0.1',
+        'pulsar.port': str(ports.pulsar),
+        'pulsar.client_certificate_path': str(pinned_certificate),
+        'openbao.address': mock_openbao.base_url,
+        'openbao.ca_path': str(tls.ca),
+        'openbao.token_path': str(token_file),
+        'openbao.mount': MOUNT,
+        'openbao.path_prefix': PATH_PREFIX,
     } | keycloak_settings(mock_keycloak_token_introspection, tls) | settings_overrides
 
 
 @pytest.fixture
 def settings_env(settings_values: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
     """The settings as C4GH_RECRYPTOR_ variables, and the passphrase from its environment source."""
-    return as_environment(settings_values) | {PASSPHRASE_VARIABLE: PASSPHRASE}
+    return as_environment(ServerMode.COMPUTE, settings_values) | {PASSPHRASE_VARIABLE: PASSPHRASE}
 
 
 @pytest.fixture
@@ -488,10 +488,9 @@ def test_failed_compute_generation_does_not_release_a_confirmed_claim(
     assert compute_listeners.request_compute_key(key).status_code == 200
 
 
-@pytest.mark.parametrize(
-    'settings_overrides', [{
-        'compute_key_expiration_delta_secs': '30', 'compute_key_min_expiration_delta_req': '60'
-    }])
+@pytest.mark.parametrize('settings_overrides', [{
+    'keys.lifetime_secs': '30', 'keys.min_remaining_secs': '60'
+}])
 def test_claim_survives_compute_key_renewal(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture]) -> None:
     # Pairs never meet the minimum remaining lifetime, so every request renews the pair.
@@ -514,15 +513,12 @@ def test_legacy_key_files_are_never_read_or_written(
     legacy_id = 'cnk:legacyab'
     legacy_key_dir = state / 'compute_keys' / 'u' / '2099-01-01T00:00:00+00:00' / legacy_id
     legacy = {
-        state / 'compute_keys' / 'claim_registry.json':
-            '{}',
+        state / 'compute_keys' / 'claim_registry.json': '{}',
         state / 'compute_keys' / 'index' / 'le' / f'{legacy_id}.json':
             '{"user_public_key_hash":'
             ' "u", "expiration_date": "2099-01-01T00:00:00+00:00"}',
-        legacy_key_dir / f'{legacy_id}.priv':
-            'synthetic legacy private key',
-        state / 'user_keys' / 'u':
-            'synthetic legacy user key',
+        legacy_key_dir / f'{legacy_id}.priv': 'synthetic legacy private key',
+        state / 'user_keys' / 'u': 'synthetic legacy user key',
     }
     for path, content in legacy.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -588,7 +584,8 @@ def test_same_subject_from_another_issuer_cannot_claim_after_restart(
         assert request().status_code == 200
         stop_process_group(process)
         mock_keycloak_token_introspection.claim_overrides['iss'] = 'https://other-realm.test'
-        other_env = settings_env | {'C4GH_RECRYPTOR_KEYCLOAK_ISSUER': 'https://other-realm.test'}
+        other_env = settings_env | as_environment(ServerMode.COMPUTE,
+                                                  {'keycloak.issuer': 'https://other-realm.test'})
         process = _start_compute_command(tmp_path, other_env, subprocess.DEVNULL)
         _wait_for_public_listener(process, ports.public, tls)
         denied = request()
@@ -755,8 +752,7 @@ def test_introspection_errors_do_not_log_or_return_credentials(
     assert _claim_records(compute_listeners) == {}
 
 
-@pytest.mark.parametrize('settings_overrides', [{'dev_mode': 'true'}])
-def test_development_output_does_not_disclose_compute_passphrase(
+def test_output_does_not_disclose_compute_passphrase(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture]) -> None:
     response = compute_listeners.request_compute_key()
 
@@ -769,19 +765,16 @@ def test_development_output_does_not_disclose_compute_passphrase(
     'settings_overrides',
     [
         {
-            'keycloak_client_secret': CLIENT_SECRET
+            'keycloak.introspection_url': f'https://client:{CLIENT_SECRET}@127.0.0.1/introspect'
         },
         {
-            'keycloak_introspection_url': f'https://client:{CLIENT_SECRET}@127.0.0.1/introspect'
+            'openbao.address': f'https://token:{CLIENT_SECRET}@127.0.0.1:1'
         },
         {
-            'openbao_address': f'https://token:{CLIENT_SECRET}@127.0.0.1:1'
+            'openbao.token_path': '/nonexistent/openbao-token'
         },
         {
-            'openbao_token_file': '/nonexistent/openbao-token'
-        },
-        {
-            'openbao_path_prefix': '../other'
+            'openbao.path_prefix': '../other'
         },
     ])
 def test_startup_names_invalid_setting_without_disclosing_secrets(
@@ -792,23 +785,31 @@ def test_startup_names_invalid_setting_without_disclosing_secrets(
     result = _run_compute_until_exit(tmp_path, settings_env)
 
     assert result.exit_code == 1
-    assert 'Invalid compute configuration: ' in result.error_output
+    assert 'Invalid compute configuration:' in result.error_output
     assert setting in result.error_output
     assert CLIENT_SECRET not in result.error_output
 
 
-def test_client_secret_in_yaml_is_refused_rather_than_used(
-        tmp_path: Annotated[Path, pytest.fixture],
-        compute_state: Annotated[Path, pytest.fixture],
-        settings_env: Annotated[dict[str, str], pytest.fixture]) -> None:
-    config = compute_state / 'c4gh_config.yml'
-    config.write_text(
-        yaml.safe_dump(yaml.safe_load(config.read_text()) | {'keycloak_client_secret': 'old'}))
+@pytest.mark.parametrize('source', ['yaml', 'environment'])
+def test_local_client_secret_is_refused_rather_than_used(tmp_path: Annotated[Path, pytest.fixture],
+                                                         compute_state: Annotated[Path,
+                                                                                  pytest.fixture],
+                                                         settings_env: Annotated[dict[str, str],
+                                                                                 pytest.fixture],
+                                                         source: str) -> None:
+    # Only OpenBao supplies the client secret. A local value is an undeclared name.
+    if source == 'yaml':
+        update_yaml(compute_state, {'keycloak.client_secret': CLIENT_SECRET})
+        name = 'keycloak.client_secret'
+    else:
+        name = environment_name(ServerMode.COMPUTE, ('keycloak', 'client_secret'))
+        settings_env = settings_env | {name: CLIENT_SECRET}
 
     result = _run_compute_until_exit(tmp_path, settings_env)
 
     assert result.exit_code == 1
-    assert 'keycloak_client_secret' in result.error_output
+    assert name in result.error_output
+    assert CLIENT_SECRET not in result.error_output
 
 
 @pytest.mark.usefixtures('compute_state')
@@ -862,11 +863,12 @@ def test_first_startup_creates_the_passphrase_check_record(
 
 
 @pytest.mark.parametrize('failure', ['unreachable', 'wrong passphrase'])
-def test_openbao_failure_stops_compute_before_tls_setup(
-        tmp_path: Annotated[Path, pytest.fixture],
-        settings_env: Annotated[dict[str, str], pytest.fixture],
-        mock_openbao: Annotated[MockOpenBao, pytest.fixture],
-        failure: str) -> None:
+def test_openbao_failure_stops_compute_before_tls_setup(tmp_path: Annotated[Path, pytest.fixture],
+                                                        settings_env: Annotated[dict[str, str],
+                                                                                pytest.fixture],
+                                                        mock_openbao: Annotated[MockOpenBao,
+                                                                                pytest.fixture],
+                                                        failure: str) -> None:
     # The real command, without settings files or certificates; mkcert fails if it runs.
     if failure == 'unreachable':
         mock_openbao.close()
@@ -883,11 +885,11 @@ def test_openbao_failure_stops_compute_before_tls_setup(
     assert not list((tmp_path / 'c4gh_recryptor_compute' / 'certs').glob('*.pem'))
 
 
-def test_tls_setup_runs_after_the_openbao_checks_and_before_listener_validation(
+def test_tls_setup_runs_after_the_openbao_checks_and_before_the_listeners_are_built(
         compute_settings: Annotated[ComputeSettings, pytest.fixture],
         mock_openbao: Annotated[MockOpenBao, pytest.fixture]) -> None:
     events: list[str] = []
-    certificate = Path(compute_settings.certfile_path)
+    certificate = compute_settings.cert_path
     saved = certificate.read_bytes()
     certificate.unlink()
 
@@ -906,6 +908,18 @@ def test_tls_setup_runs_after_the_openbao_checks_and_before_listener_validation(
         asyncio.run(start())
 
     assert events == ['tls', 'servers']
+
+
+def test_startup_stops_when_tls_setup_leaves_no_certificate(
+        compute_settings: Annotated[ComputeSettings, pytest.fixture]) -> None:
+    compute_settings.cert_path.unlink()
+
+    async def start() -> None:
+        async with compute_server.compute_servers(compute_settings, PASSPHRASE, lambda: None):
+            pytest.fail('the listeners were built')
+
+    with pytest.raises(compute_server.ComputeStartupError, match='TLS files are missing'):
+        asyncio.run(start())
 
 
 @pytest.mark.usefixtures('compute_state')

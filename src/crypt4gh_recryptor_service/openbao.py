@@ -6,18 +6,14 @@ Errors never carry OpenBao responses, tokens or record contents.
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import re
-import ssl
-from typing import Annotated, Any, AsyncIterator
+from typing import Any, AsyncIterator
 
-from crypt4gh_recryptor_service.compute_auth import HttpsUrlWithoutCredentials, OptionalFilePath
+from crypt4gh_recryptor_service.config import OpenBaoSettings
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, FilePath, StringConstraints
 
 OPENBAO_TIMEOUT_SECS = 5
 CAS_MISMATCH = 'check-and-set parameter did not match'
 _PATH_SEGMENTS = r'[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*'
-
-PathSegments = Annotated[str, StringConstraints(pattern=rf'^{_PATH_SEGMENTS}$')]
 
 
 class OpenBaoUnavailable(Exception):
@@ -32,20 +28,6 @@ class OpenBaoConflict(Exception):
     """A check-and-set write named a version that is no longer current."""
 
 
-class OpenBaoConfig(BaseModel):
-    """Validated settings for the OpenBao server, service token and record namespace."""
-    model_config = ConfigDict(frozen=True, from_attributes=True, hide_input_in_errors=True)
-
-    address: HttpsUrlWithoutCredentials = Field(validation_alias='openbao_address')
-    ca: OptionalFilePath = Field(default=None, validation_alias='openbao_ca')
-    token_file: FilePath = Field(validation_alias='openbao_token_file')
-    mount: PathSegments = Field(validation_alias='openbao_mount')
-    path_prefix: PathSegments = Field(validation_alias='openbao_path_prefix')
-
-    def tls_context(self) -> ssl.SSLContext:
-        return ssl.create_default_context(cafile=str(self.ca) if self.ca else None)
-
-
 @dataclass(frozen=True)
 class VersionedData:
     version: int
@@ -54,13 +36,13 @@ class VersionedData:
 
 class OpenBaoKv:
     """Versioned reads and check-and-set writes of records below the configured path prefix."""
-    def __init__(self, config: OpenBaoConfig, client: httpx.AsyncClient) -> None:
+    def __init__(self, config: OpenBaoSettings, client: httpx.AsyncClient) -> None:
         self._config = config
         self._client = client
 
     @classmethod
     @asynccontextmanager
-    async def connect(cls, config: OpenBaoConfig) -> AsyncIterator['OpenBaoKv']:
+    async def connect(cls, config: OpenBaoSettings) -> AsyncIterator['OpenBaoKv']:
         async with httpx.AsyncClient(
                 base_url=str(config.address).rstrip('/'),
                 verify=config.tls_context(),
@@ -143,7 +125,7 @@ class OpenBaoKv:
     def _headers(self) -> dict[str, str]:
         # Read the file for every request, so that an agent can renew or replace the token.
         try:
-            token = self._config.token_file.read_text().strip()
+            token = self._config.token_path.read_text().strip()
         except (OSError, UnicodeError):
             raise OpenBaoUnavailable from None
         if not token:

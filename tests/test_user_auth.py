@@ -29,13 +29,17 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import crypt4gh.keys
 from crypt4gh_recryptor_service import user_server
-from crypt4gh_recryptor_service.config import ServerMode, UserSettings, VERSION
+from crypt4gh_recryptor_service.config import (environment_name,
+                                               ServerMode,
+                                               SettingsError,
+                                               UserSettings,
+                                               VERSION)
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
+from crypt4gh_recryptor_service.passphrase import passphrase_variable
 from crypt4gh_recryptor_service.user_keys import CONSENT_PROMPT
 from cryptography.hazmat.primitives import serialization
 import httpx
 from nacl.public import PrivateKey
-from pydantic import ValidationError
 import pytest
 import yaml
 
@@ -55,8 +59,10 @@ from local_services import (bound_to_process_streams,
                             tls_client,
                             without_pytest_capture_handlers)
 from service_settings import (as_environment,
+                              as_yaml_mapping,
                               environment_without_settings,
                               loaded_settings,
+                              PLACEHOLDER_KEYCLOAK,
                               write_service_state)
 from tls_certificates import CertificateAuthority, TlsMaterial, write_identity
 
@@ -69,7 +75,7 @@ OTHER_ORIGIN = 'https://not-galaxy.example.org'
 COMPUTE_KEYPAIR_ID = 'cnk:synthetic'
 COMPUTE_ERROR_MARKER = 'synthetic-compute-error-detail'
 USER_KEY_PASSPHRASE = 'non-secret-user-key-passphrase'
-PASSPHRASE_VARIABLE = 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE'
+PASSPHRASE_VARIABLE = passphrase_variable(ServerMode.USER)
 TOKEN_LIFETIME_FOR_EXPIRY = 3
 
 UserKeys = tuple[Path, Path]
@@ -439,36 +445,46 @@ def user_settings_values(
         settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> dict[str, str]:
     """The user settings an operator would set as C4GH_RECRYPTOR_ variables."""
     return {
-        'dev_mode': 'false',
-        'keycloak_issuer': endpoints.keycloak_issuer,
-        'keycloak_client_id': CLIENT_ID,
-        'keycloak_callback_url': f'https://127.0.0.1:{port}{callback_path}',
-        'keycloak_ca': str(_untrusted_ca(tls) if keycloak_tls_fault == 'untrusted-ca' else tls.ca),
-        'compute_ca': str(_untrusted_ca(tls) if compute_tls_fault == 'untrusted-ca' else tls.ca),
+        'keycloak.issuer':
+            endpoints.keycloak_issuer,
+        'keycloak.client_id':
+            CLIENT_ID,
+        'keycloak.callback_url':
+            f'https://127.0.0.1:{port}{callback_path}',
+        'keycloak.ca_path':
+            str(_untrusted_ca(tls) if keycloak_tls_fault == 'untrusted-ca' else tls.ca),
+        'compute.ca_path':
+            str(_untrusted_ca(tls) if compute_tls_fault == 'untrusted-ca' else tls.ca),
     } | settings_overrides
+
+
+@pytest.fixture
+def user_state(tmp_path: Annotated[Path, pytest.fixture],
+               tls: Annotated[TlsMaterial, pytest.fixture],
+               port: Annotated[int, pytest.fixture],
+               endpoints: Annotated[Endpoints, pytest.fixture],
+               allowed_origins: Annotated[list[str], pytest.fixture]) -> Path:
+    """The working directory with the YAML settings and the test server certificate."""
+    return write_service_state(
+        tmp_path,
+        ServerMode.USER,
+        tls,
+        {
+            'port': port,
+            'compute.host': '127.0.0.1',
+            'compute.port': endpoints.compute_port,
+            'allowed_origins': allowed_origins,
+        })
 
 
 @pytest.fixture
 def user_settings(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
-        tls: Annotated[TlsMaterial, pytest.fixture],
-        port: Annotated[int, pytest.fixture],
-        endpoints: Annotated[Endpoints, pytest.fixture],
+        user_state: Annotated[Path, pytest.fixture],
         user_key_pairs: Annotated[Callable[[str], UserKeys], pytest.fixture],
         user_key_passphrase: Annotated[str, pytest.fixture],
-        allowed_origins: Annotated[list[str], pytest.fixture],
         user_settings_values: Annotated[dict[str, str], pytest.fixture]) -> Iterator[UserSettings]:
-    write_service_state(
-        tmp_path,
-        ServerMode.USER,
-        tls,
-        {
-            'port': port,
-            'compute_host': '127.0.0.1',
-            'compute_port': endpoints.compute_port,
-            'allowed_origins': allowed_origins,
-        })
     with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, user_settings_values) as loaded:
         user = cast(UserSettings, loaded)
         private_key, public_key = user_key_pairs(user_key_passphrase)
@@ -526,29 +542,39 @@ def user_service(
 
 DEFAULT_CALLBACK_URL = 'https://localhost:61357/auth/callback'
 EXPLICIT_CALLBACK_URL = 'https://example.test:1234/auth/callback'
-LEGACY_EMPTY_CALLBACK = {'keycloak_callback_url': ''}
-EXPLICIT_CALLBACK = {'keycloak_callback_url': EXPLICIT_CALLBACK_URL}
+OTHER_CALLBACK_URL = 'https://other.test:4321/auth/callback'
+YAML_CALLBACK = {'keycloak.callback_url': EXPLICIT_CALLBACK_URL}
+OTHER_YAML_CALLBACK = {'keycloak.callback_url': OTHER_CALLBACK_URL}
 CALLBACK_URL_CASES = [
     ({}, {}, DEFAULT_CALLBACK_URL),
-    (LEGACY_EMPTY_CALLBACK, {}, DEFAULT_CALLBACK_URL),
-    (LEGACY_EMPTY_CALLBACK, EXPLICIT_CALLBACK, EXPLICIT_CALLBACK_URL),
+    (YAML_CALLBACK, {}, EXPLICIT_CALLBACK_URL),
+    (OTHER_YAML_CALLBACK, YAML_CALLBACK, EXPLICIT_CALLBACK_URL),
 ]
 
 
 @pytest.mark.parametrize(('configured', 'override', 'expected'),
                          CALLBACK_URL_CASES,
-                         ids=['omitted', 'legacy-empty', 'explicit-override'])
+                         ids=['omitted', 'yaml', 'environment-override'])
 def test_callback_url_configuration(tmp_path: Path,
                                     monkeypatch: pytest.MonkeyPatch,
                                     configured: dict[str, str],
                                     override: dict[str, str],
                                     expected: str) -> None:
-    state = tmp_path / 'c4gh_recryptor_user'
+    state = tmp_path / ServerMode.USER.default_working_dir
     state.mkdir()
-    (state / 'c4gh_config.yml').write_text(yaml.safe_dump(configured))
+    (state / 'c4gh_config.yml').write_text(yaml.safe_dump(as_yaml_mapping(configured)))
 
-    with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, override) as settings:
-        assert cast(UserSettings, settings).keycloak_callback_url == expected
+    with loaded_settings(tmp_path, ServerMode.USER, monkeypatch,
+                         PLACEHOLDER_KEYCLOAK | override) as settings:
+        assert cast(UserSettings, settings).keycloak.callback_url == expected
+
+
+def _settings_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: dict[str,
+                                                                                    str]) -> str:
+    with pytest.raises(SettingsError) as error:
+        with loaded_settings(tmp_path, ServerMode.USER, monkeypatch, settings):
+            pass
+    return str(error.value)
 
 
 def test_browser_opens_once_after_the_service_answers_https(
@@ -579,13 +605,15 @@ def test_callback_with_trailing_slash_is_preserved_and_served(
     assert user_service.recrypt().status_code == 200
 
 
+@pytest.mark.usefixtures('user_state')
 @pytest.mark.parametrize('callback_path', ['/custom/callback'])
 def test_unsupported_callback_path_is_rejected_at_startup(
-        user_settings: Annotated[UserSettings, pytest.fixture]) -> None:
-    with pytest.raises(ValidationError) as error:
-        user_server.create_service(user_settings, None)
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
+        user_settings_values: Annotated[dict[str, str], pytest.fixture]) -> None:
+    message = _settings_error(tmp_path, monkeypatch, user_settings_values)
 
-    assert error.value.errors()[0]['loc'] == ('keycloak_callback_url',)
+    assert 'keycloak.callback_url' in message and 'Unsupported callback path' in message
 
 
 def test_user_command_opens_one_sign_in_and_serves_recryption_after_it(
@@ -600,7 +628,7 @@ def test_user_command_opens_one_sign_in_and_serves_recryption_after_it(
         configured_passphrase: Annotated[str, pytest.fixture]) -> None:
     browser = CommandBrowser(tmp_path)
     environment = (
-        environment_without_settings() | as_environment(user_settings_values) | {
+        environment_without_settings() | as_environment(ServerMode.USER, user_settings_values) | {
             PASSPHRASE_VARIABLE: configured_passphrase, 'BROWSER': str(browser.command)
         })
     output_path = tmp_path / 'user-command.log'
@@ -650,7 +678,7 @@ def test_user_command_generates_the_user_keypair_after_consent(
 
     browser = CommandBrowser(tmp_path)
     environment = (
-        environment_without_settings() | as_environment(user_settings_values) | {
+        environment_without_settings() | as_environment(ServerMode.USER, user_settings_values) | {
             PASSPHRASE_VARIABLE: configured_passphrase, 'BROWSER': str(browser.command)
         })
     # Generation needs consent at the controlling terminal.
@@ -951,10 +979,6 @@ def test_tokens_are_not_written_to_disk(
     assert user_service.files_containing(ACCESS_TOKEN, REFRESH_TOKEN) == []
 
 
-@pytest.mark.parametrize(
-    'settings_overrides', [{}, {
-        'dev_mode': 'true'
-    }], ids=['default-output', 'development-output'])
 @pytest.mark.parametrize('sign_in_outcome', ['signed-in', 'rejected-exchange'])
 def test_logs_and_responses_omit_sign_in_secrets(user_service: Annotated[UserService,
                                                                          pytest.fixture],
@@ -1041,34 +1065,38 @@ def test_only_the_configured_galaxy_origin_can_use_recryption_from_a_browser(
 @pytest.mark.parametrize('settings_overrides',
                          [
                              {
-                                 'keycloak_issuer': ''
+                                 'keycloak.issuer': ''
                              },
                              {
-                                 'keycloak_issuer': f'http://127.0.0.1{REALM_PATH}'
+                                 'keycloak.issuer': f'http://127.0.0.1{REALM_PATH}'
                              },
                              {
-                                 'keycloak_issuer': f'https://user:password@127.0.0.1{REALM_PATH}'
+                                 'keycloak.issuer': f'https://user:password@127.0.0.1{REALM_PATH}'
                              },
                              {
-                                 'keycloak_client_id': ''
+                                 'keycloak.client_id': ''
                              },
                              {
-                                 'keycloak_callback_url': 'http://localhost:61357/auth/callback'
+                                 'keycloak.callback_url': 'http://localhost:61357/auth/callback'
                              },
                              {
-                                 'keycloak_ca': 'missing-ca.pem'
+                                 'keycloak.ca_path': 'missing-ca.pem'
                              },
                              {
-                                 'compute_ca': 'missing-ca.pem'
+                                 'compute.ca_path': 'missing-ca.pem'
                              },
                          ])
+@pytest.mark.usefixtures('user_state')
 def test_invalid_setting_is_named_at_startup(
-        user_settings: Annotated[UserSettings, pytest.fixture],
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
+        user_settings_values: Annotated[dict[str, str], pytest.fixture],
         settings_overrides: Annotated[dict[str, str], pytest.fixture]) -> None:
     [setting] = settings_overrides
 
-    with pytest.raises(ValidationError) as error:
-        user_server.create_service(user_settings, None)
+    message = _settings_error(tmp_path, monkeypatch, user_settings_values)
 
-    assert [problem['loc'] for problem in error.value.errors()] == [(setting,)]
-    assert 'password' not in str(error.value)
+    [problem] = message.splitlines()[1:]
+    assert problem.startswith(f'{setting} ')
+    assert environment_name(ServerMode.USER, tuple(setting.split('.'))) in problem
+    assert 'password' not in message

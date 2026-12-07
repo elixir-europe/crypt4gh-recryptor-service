@@ -5,39 +5,40 @@ from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import time
-from types import SimpleNamespace
 from typing import Annotated, AsyncIterator, Callable, Iterator
 from urllib.parse import parse_qs
 
 from crypt4gh_recryptor_service.compute_auth import (IntrospectionClaims,
                                                      InvalidAccessToken,
-                                                     KeycloakConfig,
                                                      KeycloakIntrospector,
                                                      KeycloakUnavailable,
                                                      require_compute_token)
-from crypt4gh_recryptor_service.config import ComputeSettings
+from crypt4gh_recryptor_service.config import ComputeKeycloakSettings
+from crypt4gh_recryptor_service.settings_types import WORKING_DIR_CONTEXT
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 import httpx
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 import pytest
 
 CLIENT_SECRET = 'non-secret-test-client-secret'
 SETTINGS = {
-    'keycloak_introspection_url': 'https://keycloak.test/introspect',
-    'keycloak_ca': '',
-    'keycloak_issuer': 'https://realm.test',
-    'keycloak_audience': 'compute-service',
-    'keycloak_client_id': 'test-compute-client',
-    'keycloak_client_secret': CLIENT_SECRET,
+    'introspection_url': 'https://keycloak.test/introspect',
+    'ca_path': '',
+    'issuer': 'https://realm.test',
+    'audience': 'compute-service',
+    'client_id': 'test-compute-client',
 }
+WORKING_DIR = Path('/nonexistent-working-dir')
+KeycloakSection = Annotated[ComputeKeycloakSettings, pytest.fixture]
 
 Outcome = IntrospectionClaims | Exception
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
-def _config(**overrides: str) -> KeycloakConfig:
-    return KeycloakConfig.model_validate(SimpleNamespace(**SETTINGS | overrides))
+def _config(**overrides: str) -> ComputeKeycloakSettings:
+    return ComputeKeycloakSettings.model_validate(
+        SETTINGS | overrides, context={WORKING_DIR_CONTEXT: WORKING_DIR})
 
 
 def _claims(**overrides: object) -> dict[str, object]:
@@ -56,39 +57,20 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture
-def keycloak_config() -> KeycloakConfig:
+def keycloak_config() -> ComputeKeycloakSettings:
     return _config()
-
-
-@pytest.fixture
-def compute_settings(tmp_path: Annotated[Path, pytest.fixture],
-                     monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> ComputeSettings:
-    monkeypatch.chdir(tmp_path)
-    for key, value in SETTINGS.items():
-        monkeypatch.setenv(f'C4GH_RECRYPTOR_{key.upper()}', value)
-    return ComputeSettings()
-
-
-def test_config_reads_compute_settings(
-        compute_settings: Annotated[ComputeSettings, pytest.fixture]) -> None:
-    config = KeycloakConfig.model_validate(compute_settings)
-
-    assert str(config.introspection_url) == SETTINGS['keycloak_introspection_url']
-    assert config.ca is None
-    assert config.client_secret.get_secret_value() == CLIENT_SECRET
 
 
 @pytest.mark.parametrize(
     'setting, value',
     [
-        ('keycloak_introspection_url', ''),
-        ('keycloak_introspection_url', 'http://keycloak.test/introspect'),
-        ('keycloak_introspection_url', f'https://client:{CLIENT_SECRET}@keycloak.test/introspect'),
-        ('keycloak_ca', 'missing-ca.pem'),
-        ('keycloak_issuer', ''),
-        ('keycloak_audience', ''),
-        ('keycloak_client_id', ''),
-        ('keycloak_client_secret', ''),
+        ('introspection_url', ''),
+        ('introspection_url', 'http://keycloak.test/introspect'),
+        ('introspection_url', f'https://client:{CLIENT_SECRET}@keycloak.test/introspect'),
+        ('ca_path', 'missing-ca.pem'),
+        ('issuer', ''),
+        ('audience', ''),
+        ('client_id', ''),
     ])
 def test_invalid_config_names_setting_without_disclosing_secret(setting: str, value: str) -> None:
     with pytest.raises(ValidationError) as error:
@@ -98,14 +80,8 @@ def test_invalid_config_names_setting_without_disclosing_secret(setting: str, va
     assert CLIENT_SECRET not in str(error.value)
 
 
-def test_config_does_not_disclose_client_secret(
-        keycloak_config: Annotated[KeycloakConfig, pytest.fixture]) -> None:
-    assert CLIENT_SECRET not in repr(keycloak_config)
-    assert CLIENT_SECRET not in keycloak_config.model_dump_json()
-
-
 def test_claims_accept_single_audience_string(
-        keycloak_config: Annotated[KeycloakConfig, pytest.fixture]) -> None:
+        keycloak_config: Annotated[ComputeKeycloakSettings, pytest.fixture]) -> None:
     claims = IntrospectionClaims.model_validate(_claims(aud='compute-service'))
 
     assert claims.valid_for(keycloak_config)
@@ -126,8 +102,7 @@ def test_claims_accept_single_audience_string(
                                  'exp': int(time.time()) - 1
                              },
                          ])
-def test_claims_reject_tokens_not_valid_for_this_service(keycloak_config: Annotated[KeycloakConfig,
-                                                                                    pytest.fixture],
+def test_claims_reject_tokens_not_valid_for_this_service(keycloak_config: KeycloakSection,
                                                          overrides: dict[str, object]) -> None:
     claims = IntrospectionClaims.model_validate(_claims(**overrides))
 
@@ -179,7 +154,7 @@ def test_claims_reject_malformed_values(overrides: dict[str, object]) -> None:
 
 
 @pytest.mark.parametrize('exp', [time.time() + 300, 10**11])
-def test_claims_accept_expiry_in_numeric_seconds(keycloak_config: Annotated[KeycloakConfig,
+def test_claims_accept_expiry_in_numeric_seconds(keycloak_config: Annotated[ComputeKeycloakSettings,
                                                                             pytest.fixture],
                                                  exp: float) -> None:
     claims = IntrospectionClaims.model_validate(_claims(exp=exp))
@@ -201,9 +176,11 @@ def test_claims_reject_malformed_payloads(payload: object) -> None:
 
 
 @asynccontextmanager
-async def _introspector(handler: Handler, **overrides: str) -> AsyncIterator[KeycloakIntrospector]:
+async def _introspector(handler: Handler,
+                        client_secret: str = CLIENT_SECRET,
+                        **overrides: str) -> AsyncIterator[KeycloakIntrospector]:
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        yield KeycloakIntrospector(_config(**overrides), client)
+        yield KeycloakIntrospector(_config(**overrides), SecretStr(client_secret), client)
 
 
 def _json_response(payload: object, status_code: int = 200) -> httpx.Response:
@@ -223,13 +200,12 @@ async def test_introspector_sends_token_with_form_encoded_client_credentials() -
         return _json_response(_claims())
 
     async with _introspector(
-            handler, keycloak_client_id='client:id',
-            keycloak_client_secret='p@ss word') as introspector:
+            handler, client_id='client:id', client_secret='p@ss word') as introspector:
         claims = await introspector.introspect('access-token')
 
     assert claims.aud == ['compute-service']
     request, = requests
-    assert str(request.url) == SETTINGS['keycloak_introspection_url']
+    assert str(request.url) == SETTINGS['introspection_url']
     assert parse_qs(request.content.decode()) == {'token': ['access-token']}
     expected = base64.b64encode(b'client%3Aid:p%40ss+word').decode()
     assert request.headers['Authorization'] == f'Basic {expected}'

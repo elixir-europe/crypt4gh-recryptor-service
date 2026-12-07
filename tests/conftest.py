@@ -6,6 +6,7 @@ import shutil
 import tempfile
 from typing import Annotated
 
+from crypt4gh_recryptor_service.config import ENV_PREFIX
 import pytest
 
 from local_services import set_pytest_config
@@ -15,12 +16,14 @@ _session_directories: list[tuple[str, str]] = []
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Run the session in a new, empty directory, before any test module is imported.
+    """Run the session in a new, empty directory and without the caller's settings variables.
 
-    The service reads its settings, YAML and .env from the current directory, and some modules
-    load settings when they are imported. Without this, the state of the directory where pytest
-    starts, such as a developer's own c4gh_recryptor_user directory, changes or breaks the tests.
+    The service reads .env and its working directory from the current directory, and its settings
+    and secrets from C4GH_RECRYPTOR_ variables. Without this, a developer's own
+    c4gh_recryptor_user directory or variables change or break the tests.
     """
+    for name in [name for name in os.environ if name.upper().startswith(ENV_PREFIX)]:
+        del os.environ[name]
     session_directory = tempfile.mkdtemp(prefix='c4gh-recryptor-tests-')
     _session_directories.append((os.getcwd(), session_directory))
     os.chdir(session_directory)

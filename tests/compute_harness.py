@@ -62,11 +62,11 @@ class MockKeycloakTokenIntrospection(HttpsTestServer):
 
 def keycloak_settings(keycloak: MockKeycloakTokenIntrospection, tls: TlsMaterial) -> dict[str, str]:
     return {
-        'keycloak_introspection_url': keycloak.url,
-        'keycloak_ca': str(tls.ca),
-        'keycloak_issuer': ISSUER,
-        'keycloak_audience': AUDIENCE,
-        'keycloak_client_id': CLIENT_ID,
+        'keycloak.introspection_url': keycloak.url,
+        'keycloak.ca_path': str(tls.ca),
+        'keycloak.issuer': ISSUER,
+        'keycloak.audience': AUDIENCE,
+        'keycloak.client_id': CLIENT_ID,
     }
 
 

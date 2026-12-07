@@ -1,58 +1,24 @@
 """Keycloak token validation for the compute-key boundary."""
 
 from contextlib import asynccontextmanager
-import ssl
 import time
 from typing import Annotated, AsyncIterator
 from urllib.parse import quote_plus
 
+from crypt4gh_recryptor_service.config import ComputeKeycloakSettings
 from crypt4gh_recryptor_service.util import str_as_list
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import httpx
-from pydantic import (AfterValidator,
-                      BaseModel,
+from pydantic import (BaseModel,
                       BeforeValidator,
                       ConfigDict,
                       Field,
-                      FilePath,
-                      HttpUrl,
                       SecretStr,
                       StringConstraints,
-                      UrlConstraints,
                       ValidationError)
 
 INTROSPECTION_TIMEOUT_SECS = 5
-
-NonEmptyStr = Annotated[str, StringConstraints(min_length=1)]
-
-
-def _without_credentials(url: HttpUrl) -> HttpUrl:
-    if url.username is not None or url.password is not None:
-        raise ValueError('URL must not contain credentials')
-    return url
-
-
-HttpsUrlWithoutCredentials = Annotated[HttpUrl,
-                                       UrlConstraints(allowed_schemes=['https']),
-                                       AfterValidator(_without_credentials)]
-OptionalFilePath = Annotated[FilePath | None, BeforeValidator(lambda path: path or None)]
-
-
-class KeycloakConfig(BaseModel):
-    """Validated settings for checking access tokens through Keycloak introspection."""
-    model_config = ConfigDict(frozen=True, from_attributes=True, hide_input_in_errors=True)
-
-    introspection_url: HttpsUrlWithoutCredentials = Field(
-        validation_alias='keycloak_introspection_url')
-    ca: OptionalFilePath = Field(default=None, validation_alias='keycloak_ca')
-    issuer: NonEmptyStr = Field(validation_alias='keycloak_issuer')
-    audience: NonEmptyStr = Field(validation_alias='keycloak_audience')
-    client_id: NonEmptyStr = Field(validation_alias='keycloak_client_id')
-    client_secret: SecretStr = Field(min_length=1, validation_alias='keycloak_client_secret')
-
-    def tls_context(self) -> ssl.SSLContext:
-        return ssl.create_default_context(cafile=str(self.ca) if self.ca else None)
 
 
 class IntrospectionClaims(BaseModel):
@@ -65,7 +31,7 @@ class IntrospectionClaims(BaseModel):
     aud: Annotated[list[str], BeforeValidator(str_as_list)]
     exp: Annotated[float, Field(allow_inf_nan=False)]  # seconds since the Unix epoch
 
-    def valid_for(self, config: KeycloakConfig) -> bool:
+    def valid_for(self, config: ComputeKeycloakSettings) -> bool:
         return (self.active and self.iss == config.issuer and config.audience in self.aud and
                 self.exp > time.time())
 
@@ -80,20 +46,24 @@ class KeycloakUnavailable(Exception):
 
 class KeycloakIntrospector:
     """Checks access tokens with the Keycloak token introspection endpoint."""
-    def __init__(self, config: KeycloakConfig, client: httpx.AsyncClient):
+    def __init__(self,
+                 config: ComputeKeycloakSettings,
+                 client_secret: SecretStr,
+                 client: httpx.AsyncClient):
         self._config = config
         self._client = client
         # OAuth 2.0 requires form-encoding client credentials before Basic authentication.
         self._auth = httpx.BasicAuth(
-            quote_plus(config.client_id), quote_plus(config.client_secret.get_secret_value()))
+            quote_plus(config.client_id), quote_plus(client_secret.get_secret_value()))
 
     @classmethod
     @asynccontextmanager
-    async def connect(cls, config: KeycloakConfig) -> AsyncIterator['KeycloakIntrospector']:
+    async def connect(cls, config: ComputeKeycloakSettings,
+                      client_secret: SecretStr) -> AsyncIterator['KeycloakIntrospector']:
         async with httpx.AsyncClient(
                 verify=config.tls_context(), timeout=INTROSPECTION_TIMEOUT_SECS,
                 trust_env=False) as client:
-            yield cls(config, client)
+            yield cls(config, client_secret, client)
 
     async def introspect(self, token: str) -> IntrospectionClaims:
         try:

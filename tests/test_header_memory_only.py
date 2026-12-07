@@ -32,14 +32,10 @@ from crypt4gh_recryptor_service import user
 import crypt4gh_recryptor_service.compute as compute_module
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
-from crypt4gh_recryptor_service.config import (ComputeSettings,
-                                               get_compute_settings,
-                                               get_user_settings,
-                                               ServerMode,
-                                               setup_files,
-                                               UserSettings)
+from crypt4gh_recryptor_service.config import ServerMode, setup_files
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
-from crypt4gh_recryptor_service.passphrase import configured_passphrase, get_private_key_passphrase
+from crypt4gh_recryptor_service.passphrase import configured_passphrase, passphrase_variable
+from crypt4gh_recryptor_service.user_server import create_service
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import httpx
@@ -53,6 +49,7 @@ from crypt4gh_test_data import (encode_header,
                                 readable_session_keys,
                                 sealed_header)
 from openbao_double import InMemoryKv
+from service_settings import user_settings
 
 PASSPHRASE = 'non-secret-header-memory-passphrase'
 SESSION_KEY = b'header-memory-only-session-key!!'
@@ -171,8 +168,8 @@ def exposure(tmp_path: Annotated[Path, pytest.fixture],
     monkeypatch.chdir(service_dir)
     monkeypatch.setenv('TMPDIR', str(request_tmp))
     monkeypatch.setattr(tempfile, 'tempdir', None)
-    monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', PASSPHRASE)
-    monkeypatch.setenv('C4GH_RECRYPTOR_DEV_MODE', 'true')
+    for mode in ServerMode:
+        monkeypatch.setenv(passphrase_variable(mode), PASSPHRASE)
     caplog.set_level(logging.DEBUG)
     monitor = ExposureMonitor([service_dir, request_tmp], capsys, caplog)
     monitor.install(monkeypatch)
@@ -182,7 +179,7 @@ def exposure(tmp_path: Annotated[Path, pytest.fixture],
 @pytest.fixture
 def startup_passphrase(exposure: Annotated[ExposureMonitor, pytest.fixture]) -> str:
     """The passphrase as startup reads it from its environment source, once."""
-    passphrase = configured_passphrase('')
+    passphrase = configured_passphrase(ServerMode.COMPUTE, None)
     assert passphrase is not None
     return passphrase.value
 
@@ -226,16 +223,14 @@ class ComputeService:
 def compute(exposure: Annotated[ExposureMonitor, pytest.fixture],
             startup_passphrase: Annotated[str, pytest.fixture]) -> Iterator[ComputeService]:
     setup_files(ServerMode.COMPUTE)
-    settings = ComputeSettings()
     store = ComputeStore(
         InMemoryKv(),
         KeyPolicy('cnk:', lifetime=timedelta(days=7), minimum_remaining=timedelta(seconds=60)),
-        partial(compute_module.generate_compute_keypair, settings, startup_passphrase))
+        partial(compute_module.generate_compute_keypair, 'test', startup_passphrase))
     public_app, internal_app = FastAPI(), FastAPI()
     public_app.include_router(compute_module.public_router)
     internal_app.include_router(compute_module.internal_router)
     for app in (public_app, internal_app):
-        app.dependency_overrides[get_compute_settings] = lambda: settings
         app.dependency_overrides[compute_module.compute_store] = lambda: store
         app.state.private_key_passphrase = startup_passphrase
     # Authentication is covered in test_compute_auth; this module covers header handling.
@@ -258,8 +253,7 @@ def user_service(
         exposure: Annotated[ExposureMonitor, pytest.fixture],
         startup_passphrase: Annotated[str, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> Iterator[UserService]:
-    setup_files(ServerMode.USER)
-    settings = UserSettings()
+    settings = user_settings(setup_files(ServerMode.USER))
     asyncio.run(
         crypt4gh_generate_keypair(settings.user_private_key_path,
                                   settings.user_public_key_path,
@@ -275,21 +269,13 @@ def user_service(
             compute_keypair_expiration_date=key_info.expiration_date)
 
     monkeypatch.setattr(user, 'fetch_compute_key_info', fetch_compute_key_info)
-    overrides = {
-        get_user_settings: lambda: settings,
-        get_private_key_passphrase: lambda: startup_passphrase,
-        user.require_user_sign_in: lambda: 'test-token',
-    }
-    user.app.dependency_overrides.update(overrides)
-    try:
-        with TestClient(user.app) as client:
-            yield UserService(client,
-                              crypt4gh.keys.get_public_key(settings.user_public_key_path),
-                              compute_key,
-                              key_info)
-    finally:
-        for dependency in overrides:
-            user.app.dependency_overrides.pop(dependency)
+    app = create_service(settings, startup_passphrase).app
+    app.dependency_overrides[user.require_user_sign_in] = lambda: 'test-token'
+    with TestClient(app) as client:
+        yield UserService(client,
+                          crypt4gh.keys.get_public_key(settings.user_public_key_path),
+                          compute_key,
+                          key_info)
 
 
 def test_user_route_returns_header_for_compute_key_without_exposing_it(
@@ -364,8 +350,8 @@ def test_overlapping_recryptions_return_each_job_its_own_header(
     ]
 
     requests = [
-        ComputeService.job_request(header, key, job_key) for header,
-        job_key in zip(input_headers, job_keys)
+        ComputeService.job_request(header, key, job_key)
+        for header, job_key in zip(input_headers, job_keys)
     ]
 
     async def recrypt_concurrently() -> list[httpx.Response]:
@@ -377,8 +363,7 @@ def test_overlapping_recryptions_return_each_job_its_own_header(
     responses = asyncio.run(recrypt_concurrently())
 
     output_headers = [
-        recrypted_header_for(response, job_key, session_key) for response,
-        job_key,
-        session_key in zip(responses, job_keys, session_keys_by_job)
+        recrypted_header_for(response, job_key, session_key)
+        for response, job_key, session_key in zip(responses, job_keys, session_keys_by_job)
     ]
     exposure.assert_never_exposed(*input_headers, *output_headers, *session_keys_by_job)

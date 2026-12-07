@@ -11,14 +11,14 @@ from crypt4gh_recryptor_service.crypt_runner import (DECRYPTION_KEY_UNUSABLE,
                                                      HEADER_UNREADABLE,
                                                      KEYPAIR_MISMATCH)
 from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
-from crypt4gh_recryptor_service.passphrase import PASSPHRASE_VARIABLE
+from crypt4gh_recryptor_service.passphrase import passphrase_variables
 from fastapi import HTTPException
 
 MALFORMED_HEADER_DETAIL = 'Malformed or undecryptable crypt4gh_header'
 
 # C4GH_LOG names a logging configuration that the library applies during key generation;
 # the library logs private key material at debug level.
-_WITHHELD_ENVIRONMENT_VARIABLES = frozenset({PASSPHRASE_VARIABLE, 'C4GH_LOG'})
+_WITHHELD_ENVIRONMENT_VARIABLES = passphrase_variables() | {'C4GH_LOG'}
 
 
 class CryptCommandError(RuntimeError):
@@ -63,8 +63,7 @@ async def _run_runner_process(operation: str,
     # to the child. A value that only contains a short passphrase, such as PATH, is kept.
     env = {
         name: value
-        for name,
-        value in os.environ.items()
+        for name, value in os.environ.items()
         if name not in _WITHHELD_ENVIRONMENT_VARIABLES and (not passphrase or value != passphrase)
     }
     try:

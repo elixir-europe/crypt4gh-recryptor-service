@@ -1,7 +1,7 @@
 from typing import Annotated
 
-from crypt4gh_recryptor_service.app import app, configure_user_cors, service_info
-from crypt4gh_recryptor_service.config import get_user_settings, ServerMode, UserSettings
+from crypt4gh_recryptor_service.app import service_info
+from crypt4gh_recryptor_service.config import ServerMode, UserSettings
 from crypt4gh_recryptor_service.crypt import (crypt4gh_recrypt_header,
                                               decode_header_payload,
                                               encode_header_payload)
@@ -12,8 +12,12 @@ from crypt4gh_recryptor_service.storage import HashedStrFile
 from crypt4gh_recryptor_service.util import request_staging_dir
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-configure_user_cors(app, get_user_settings().allowed_origins)
 router = APIRouter()
+
+
+def get_user_settings(request: Request) -> UserSettings:
+    """Request dependency: the settings that startup kept in the application's state."""
+    return request.app.state.settings
 
 
 def require_user_sign_in(request: Request) -> str:
@@ -58,6 +62,3 @@ async def recrypt_header(
         compute_keypair_id=key_info.compute_keypair_id,  # type: ignore
         compute_keypair_expiration_date=key_info.compute_keypair_expiration_date,  # type: ignore
     )
-
-
-app.include_router(router)

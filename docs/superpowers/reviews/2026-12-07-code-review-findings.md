@@ -88,7 +88,9 @@ boundaries. Line numbers refer to `75d6d22`.
   change.
 - `app.py:14-29`: the module-level `app` and its `lifespan` (a `truststore` client in
   `state.client`) are not used by the services. Nothing reads `state.client`. Check whether the
-  `truststore` dependency is still needed.
+  `truststore` dependency is still needed. Settings slice 2 removed the `app` and its
+  `lifespan`. Nothing imports `truststore` now; remove the dependency from `pyproject.toml` and
+  the lock file.
 - The `verbose` parameters of `crypt4gh_recrypt_header` and `crypt4gh_generate_keypair` are never
   used.
 - `dev_mode`: **(settings)**

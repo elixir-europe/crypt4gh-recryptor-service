@@ -1,8 +1,8 @@
 """Select the private key passphrase from its unattended sources.
 
-The sources, in order: the environment variable, then the protected file that the
-`private_key_passphrase_file` setting names. The passphrase is never a setting, so it is
-never written to the configuration files.
+The sources, in order: the mode's secret environment variable, then the protected file that the
+`keys.passphrase_path` setting names. The passphrase is never a setting, so it is never written to
+the configuration files.
 """
 
 from dataclasses import dataclass, field
@@ -10,16 +10,29 @@ from enum import Enum
 import os
 from pathlib import Path
 
+from crypt4gh_recryptor_service.config import (environment_name,
+                                               secret_variable,
+                                               secret_variables,
+                                               ServerMode)
 from fastapi import Request
 
-PASSPHRASE_VARIABLE = 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE'
-PASSPHRASE_FILE_VARIABLE = 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE_FILE'
-PASSPHRASE_FILE_SETTING = 'private_key_passphrase_file'
+PASSPHRASE_SECRET = 'PRIVATE_KEY_PASSPHRASE'
+PASSPHRASE_PATH_SETTING = ('keys', 'passphrase_path')
 
-UNATTENDED_SOURCES_GUIDANCE = (
-    f'Set the environment variable {PASSPHRASE_VARIABLE}, or name a protected file that holds '
-    f'the passphrase with the {PASSPHRASE_FILE_SETTING} setting or the environment variable '
-    f'{PASSPHRASE_FILE_VARIABLE}.')
+
+def passphrase_variable(mode: ServerMode) -> str:
+    return secret_variable(mode, PASSPHRASE_SECRET)
+
+
+def passphrase_variables() -> frozenset[str]:
+    """The passphrase variables of both modes. No child process may inherit them."""
+    return frozenset(secret_variables())
+
+
+def unattended_sources_guidance(mode: ServerMode) -> str:
+    return (f'Set the environment variable {passphrase_variable(mode)}, or name a protected file '
+            f'that holds the passphrase with the keys.passphrase_path setting or the environment '
+            f'variable {environment_name(mode, PASSPHRASE_PATH_SETTING)}.')
 
 
 class PassphraseSource(str, Enum):
@@ -44,46 +57,31 @@ class Passphrase:
         return self.report()
 
 
-def configured_passphrase(passphrase_file: str) -> Passphrase | None:
+def configured_passphrase(mode: ServerMode, passphrase_path: Path | None) -> Passphrase | None:
     """Return the passphrase from the first configured source, or None if none is configured.
 
     A set but empty environment variable is a configured source with an empty passphrase. After
     the variable is read, it is removed from the process environment.
     """
-    _reject_other_spellings()
-    if PASSPHRASE_VARIABLE in os.environ:
+    variable = passphrase_variable(mode)
+    if variable in os.environ:
         return Passphrase(
-            os.environ.pop(PASSPHRASE_VARIABLE),
+            os.environ.pop(variable),
             PassphraseSource.ENVIRONMENT,
-            f'the environment variable {PASSPHRASE_VARIABLE}')
-    if passphrase_file:
+            f'the environment variable {variable}')
+    if passphrase_path is not None:
         return Passphrase(
-            _read_passphrase_file(Path(passphrase_file)),
+            _read_passphrase_file(passphrase_path),
             PassphraseSource.FILE,
-            f'the file {passphrase_file}')
+            f'the file {passphrase_path}')
     return None
 
 
-def _reject_other_spellings() -> None:
-    # Earlier versions read the variable without regard to case. Do not ignore such a variable
-    # silently, and do not leave it in the environment for later code and child processes.
-    others = [
-        name for name in os.environ
-        if name.upper() == PASSPHRASE_VARIABLE and name != PASSPHRASE_VARIABLE
-    ]
-    for name in others:
-        del os.environ[name]
-    if others:
-        raise PassphraseSourceError(
-            f'The environment variable {others[0]} is set. The service reads the passphrase only '
-            f'from {PASSPHRASE_VARIABLE}, written in capital letters. Set that variable instead.')
-
-
-def require_compute_passphrase(passphrase_file: str) -> Passphrase:
-    passphrase = configured_passphrase(passphrase_file)
+def require_compute_passphrase(passphrase_path: Path | None) -> Passphrase:
+    passphrase = configured_passphrase(ServerMode.COMPUTE, passphrase_path)
     if passphrase is None:
-        raise PassphraseSourceError(
-            f'No source supplies the private key passphrase. {UNATTENDED_SOURCES_GUIDANCE}')
+        raise PassphraseSourceError(f'No source supplies the private key passphrase. '
+                                    f'{unattended_sources_guidance(ServerMode.COMPUTE)}')
     if not passphrase.value:
         # An empty passphrase would make new compute private keys without encryption.
         raise PassphraseSourceError(

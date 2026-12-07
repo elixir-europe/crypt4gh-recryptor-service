@@ -1,23 +1,27 @@
 import asyncio
-from typing import cast, NoReturn
+from functools import partial
+from pathlib import Path
+from typing import NoReturn, TypeVar
 
 from crypt4gh_recryptor_service import compute_server
 from crypt4gh_recryptor_service.cert import setup_ssl_cert
 from crypt4gh_recryptor_service.config import (ComputeSettings,
-                                               get_settings,
+                                               load_settings,
                                                ServerMode,
+                                               ServiceSettings,
+                                               SettingsError,
                                                setup_files,
                                                UserSettings)
-from crypt4gh_recryptor_service.legacy_secrets import LegacySecretError, reject_legacy_passphrases
 from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
                                                    PassphraseSourceError,
                                                    require_compute_passphrase)
 from crypt4gh_recryptor_service.terminal import ControllingTerminal
 from crypt4gh_recryptor_service.user_keys import prepare_user_keys, UserKeys, UserKeyStartupError
-from pydantic import ValidationError
 import typer
 
 app = typer.Typer()
+
+SettingsT = TypeVar('SettingsT', bound=ServiceSettings)
 
 
 def _fail(message: str) -> NoReturn:
@@ -25,9 +29,20 @@ def _fail(message: str) -> NoReturn:
     raise typer.Exit(code=1)
 
 
-def _compute_passphrase(passphrase_file: str) -> str:
+def _configured(mode: ServerMode, kind: type[SettingsT]) -> SettingsT:
+    """Complete the YAML file and load the settings, or stop with every problem."""
     try:
-        passphrase = require_compute_passphrase(passphrase_file)
+        setup_files(mode)
+        settings = load_settings(mode)
+    except SettingsError as error:
+        _fail(str(error))
+    assert isinstance(settings, kind)
+    return settings
+
+
+def _compute_passphrase(passphrase_path: Path | None) -> str:
+    try:
+        passphrase = require_compute_passphrase(passphrase_path)
     except PassphraseSourceError as error:
         _fail(f'{error} Compute mode does not ask for the passphrase.')
     typer.echo(passphrase.report())
@@ -36,72 +51,47 @@ def _compute_passphrase(passphrase_file: str) -> str:
 
 def _user_keys(settings: UserSettings) -> UserKeys:
     try:
-        configured = configured_passphrase(settings.private_key_passphrase_file)
+        configured = configured_passphrase(ServerMode.USER, settings.keys.passphrase_path)
         return asyncio.run(prepare_user_keys(settings, configured, ControllingTerminal()))
     except (PassphraseSourceError, UserKeyStartupError) as error:
         _fail(str(error))
 
 
+def _prepare_tls(settings: ServiceSettings) -> None:
+    setup_ssl_cert(settings)
+
+
 def _serve_compute(settings: ComputeSettings, passphrase: str) -> None:
     # TLS setup runs inside startup, after the OpenBao checks, so that they fail before mkcert
     # runs.
-    def prepare_tls() -> None:
-        if settings.use_https:
-            setup_ssl_cert(settings)
-
     try:
-        asyncio.run(compute_server.serve(settings, passphrase, prepare_tls))
-    except ValidationError as error:
-        typer.echo(f'Invalid compute configuration: {error}', err=True)
-        raise typer.Exit(code=1) from None
+        asyncio.run(compute_server.serve(settings, passphrase, partial(_prepare_tls, settings)))
     except compute_server.ComputeStartupError as error:
-        typer.echo(f'Compute startup failed: {error}', err=True)
-        raise typer.Exit(code=1) from None
+        _fail(f'Compute startup failed: {error}')
 
 
 def _serve_user(settings: UserSettings, passphrase: str | None) -> None:
     from crypt4gh_recryptor_service import user_server
-    try:
-        service = user_server.create_service(settings, passphrase)
-    except ValidationError as error:
-        typer.echo(f'Invalid user configuration: {error}', err=True)
-        raise typer.Exit(code=1) from None
-    asyncio.run(user_server.serve(service))
+    asyncio.run(user_server.serve(user_server.create_service(settings, passphrase)))
 
 
-def _setup_and_run(server_mode: ServerMode) -> None:
-    # Settings loads also reject a stored passphrase. Check first, so that the command ends
-    # with the guidance and no traceback.
-    try:
-        reject_legacy_passphrases(server_mode)
-    except LegacySecretError as error:
-        _fail(str(error))
-    setup_files(server_mode)
-    settings = get_settings(server_mode)
-
-    # Passphrase and key checks come before TLS setup, so that they fail before mkcert runs.
-    match server_mode:
-        case ServerMode.COMPUTE:
-            passphrase = _compute_passphrase(settings.private_key_passphrase_file)
-            _serve_compute(cast(ComputeSettings, settings), passphrase)
-        case ServerMode.USER:
-            user_settings = cast(UserSettings, settings)
-            keys = _user_keys(user_settings)
-            if settings.use_https:
-                setup_ssl_cert(settings)
-            _serve_user(user_settings, keys.passphrase)
+# Settings, passphrase and key checks come before TLS setup, so that they fail before mkcert runs.
 
 
 @app.command()
 def user() -> None:
     """Runs crypt4gh-recryptor-service in user mode"""
-    _setup_and_run(ServerMode.USER)
+    settings = _configured(ServerMode.USER, UserSettings)
+    keys = _user_keys(settings)
+    setup_ssl_cert(settings)
+    _serve_user(settings, keys.passphrase)
 
 
 @app.command()
 def compute() -> None:
     """Runs crypt4gh-recryptor-service in compute mode"""
-    _setup_and_run(ServerMode.COMPUTE)
+    settings = _configured(ServerMode.COMPUTE, ComputeSettings)
+    _serve_compute(settings, _compute_passphrase(settings.keys.passphrase_path))
 
 
 if __name__ == '__main__':

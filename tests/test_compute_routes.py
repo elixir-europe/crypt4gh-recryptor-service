@@ -22,13 +22,10 @@ from crypt4gh_recryptor_service.compute_store import (ComputeKeypair,
                                                       KeypairMaterial,
                                                       KeyPolicy,
                                                       record_locator)
-from crypt4gh_recryptor_service.config import (ComputeSettings,
-                                               get_compute_settings,
-                                               ServerMode,
-                                               setup_files,
-                                               VERSION)
+from crypt4gh_recryptor_service.config import ServerMode, setup_files, VERSION
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
 from crypt4gh_recryptor_service.passphrase import (get_private_key_passphrase,
+                                                   passphrase_variable,
                                                    require_compute_passphrase)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -65,7 +62,7 @@ class ComputeClients(NamedTuple):
     internal: TestClient
     kv: InMemoryKv
     clock: Clock
-    settings: ComputeSettings
+    working_dir: Path
 
     def post(self, path: str, **kwargs: Any) -> httpx.Response:
         client = self.public if path == '/get_compute_key_info' else self.internal
@@ -86,9 +83,7 @@ async def _generate_in_process() -> KeypairMaterial:
 def client(tmp_path: Annotated[Path, pytest.fixture],
            monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> Iterator[ComputeClients]:
     monkeypatch.chdir(tmp_path)
-    get_compute_settings.cache_clear()
-    setup_files(ServerMode.COMPUTE)
-    settings = ComputeSettings()
+    working_dir = setup_files(ServerMode.COMPUTE)
     kv, clock = InMemoryKv(), Clock()
     store = ComputeStore(kv, POLICY, _generate_in_process, clock)
 
@@ -96,15 +91,13 @@ def client(tmp_path: Annotated[Path, pytest.fixture],
     public_app.include_router(compute_module.public_router)
     internal_app.include_router(compute_module.internal_router)
     for app in (public_app, internal_app):
-        app.dependency_overrides[get_compute_settings] = lambda: settings
         app.dependency_overrides[compute_module.compute_store] = lambda: store
         app.dependency_overrides[get_private_key_passphrase] = lambda: PASSPHRASE
     public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(
         iss='https://realm.test', sub='user-a')
 
     with TestClient(public_app) as public, TestClient(internal_app) as internal:
-        yield ComputeClients(public, internal, kv, clock, settings)
-    get_compute_settings.cache_clear()
+        yield ComputeClients(public, internal, kv, clock, working_dir)
 
 
 @pytest.fixture
@@ -125,13 +118,13 @@ def recryptions(client: Annotated['ComputeClients', pytest.fixture],
                 monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> list[Recryption]:
     """Replace the Crypt4GH command; record what the route gives it and check for files."""
     calls: list[Recryption] = []
-    before = _local_files(client.settings)
+    before = _local_files(client.working_dir)
 
     async def record_recryption(header: bytes,
                                 compute_keypair: ComputeKeypair,
                                 encryption_public_key: str,
                                 decryption_passphrase: str | None = None) -> bytes:
-        assert _local_files(client.settings) == before
+        assert _local_files(client.working_dir) == before
         assert decryption_passphrase == PASSPHRASE
         calls.append((header, compute_keypair, encryption_public_key))
         return RECRYPTED_HEADER_BYTES
@@ -154,14 +147,14 @@ def _user_request(key_id: str, header: str = VALID_HEADER) -> dict:
     return {'crypt4gh_header': header, 'crypt4gh_compute_keypair_id': key_id}
 
 
-def _local_files(settings: ComputeSettings) -> list[Path]:
-    return [path for path in settings.working_dir.rglob('*') if path.is_file()]
+def _local_files(working_dir: Path) -> list[Path]:
+    return [path for path in working_dir.rglob('*') if path.is_file()]
 
 
 def test_compute_key_is_reused_and_leaves_no_local_key_state(
         client: Annotated[ComputeClients, pytest.fixture],
         user_public_key: Annotated[str, pytest.fixture]) -> None:
-    before = _local_files(client.settings)
+    before = _local_files(client.working_dir)
 
     first = client.issue(user_public_key)
     second = client.issue(user_public_key)
@@ -169,9 +162,9 @@ def test_compute_key_is_reused_and_leaves_no_local_key_state(
     assert first == second
     expiration = datetime.fromisoformat(first['crypt4gh_compute_keypair_expiration_date'])
     assert expiration.utcoffset() is not None
-    assert _local_files(client.settings) == before
-    assert not (client.settings.working_dir / 'compute_keys').exists()
-    assert not (client.settings.working_dir / 'user_keys').exists()
+    assert _local_files(client.working_dir) == before
+    assert not (client.working_dir / 'compute_keys').exists()
+    assert not (client.working_dir / 'user_keys').exists()
 
 
 def test_info_reports_service_name_version_and_mode(
@@ -373,7 +366,7 @@ def test_failed_or_cancelled_job_recryption_leaves_no_file(
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         cancel: bool) -> None:
     key_id = client.issue(user_public_key)['crypt4gh_compute_keypair_id']
-    before = _local_files(client.settings)
+    before = _local_files(client.working_dir)
 
     async def exercise() -> None:
         started = asyncio.Event()
@@ -401,7 +394,7 @@ def test_failed_or_cancelled_job_recryption_leaves_no_file(
             else:
                 with pytest.raises(RuntimeError, match='command failed'):
                     await task
-        assert _local_files(client.settings) == before
+        assert _local_files(client.working_dir) == before
 
     asyncio.run(exercise())
 
@@ -490,19 +483,19 @@ def test_real_compute_keys_work_with_an_unattended_passphrase_source(
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         source: str) -> None:
     secret = f'non-secret-compute-passphrase-from-{source}'
-    passphrase_file = ''
+    passphrase_file = None
+    variable = passphrase_variable(ServerMode.COMPUTE)
     if source == 'environment':
-        monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', secret)
+        monkeypatch.setenv(variable, secret)
     else:
-        monkeypatch.delenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', raising=False)
-        passphrase_file = str(tmp_path / 'compute-passphrase')
-        Path(passphrase_file).write_text(secret + '\n')
+        monkeypatch.delenv(variable, raising=False)
+        passphrase_file = tmp_path / 'compute-passphrase'
+        passphrase_file.write_text(secret + '\n')
     passphrase = require_compute_passphrase(passphrase_file).value
-    store = ComputeStore(
-        client.kv,
-        POLICY,
-        partial(compute_module.generate_compute_keypair, client.settings, passphrase),
-        client.clock)
+    store = ComputeStore(client.kv,
+                         POLICY,
+                         partial(compute_module.generate_compute_keypair, 'test', passphrase),
+                         client.clock)
     for test_client in (client.public, client.internal):
         test_client.app.dependency_overrides[compute_module.compute_store] = lambda: store
         test_client.app.dependency_overrides[get_private_key_passphrase] = lambda: passphrase
