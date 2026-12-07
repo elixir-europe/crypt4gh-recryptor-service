@@ -3,7 +3,8 @@ from contextlib import asynccontextmanager
 import ssl
 from typing import AsyncIterator
 
-from crypt4gh_recryptor_service.config import Settings, validate_allowed_origins, VERSION
+from crypt4gh_recryptor_service.config import ServerMode, validate_allowed_origins, VERSION
+from crypt4gh_recryptor_service.models import InfoResponse
 from fastapi import FastAPI
 import httpx
 from starlette.middleware.cors import CORSMiddleware
@@ -45,5 +46,5 @@ def configure_user_cors(fastapi_app: FastAPI, allowed_origins: Sequence[str]) ->
     )
 
 
-def common_info(settings: Settings) -> dict:
-    return {'name': 'crypt4gh-recryptor-service', 'version': VERSION, 'mode': settings.dev_mode}
+def service_info(mode: ServerMode) -> InfoResponse:
+    return InfoResponse(version=VERSION, mode=mode.value)

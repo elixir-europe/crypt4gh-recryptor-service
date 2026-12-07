@@ -939,7 +939,7 @@ def test_info_reports_service_name_version_and_mode(
     assert response.json() == {
         'name': 'crypt4gh-recryptor-service',
         'version': VERSION,
-        'mode': False,
+        'mode': 'user',
     }
 
 

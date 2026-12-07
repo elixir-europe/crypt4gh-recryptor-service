@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from crypt4gh_recryptor_service.app import common_info
+from crypt4gh_recryptor_service.app import service_info
 from crypt4gh_recryptor_service.compute_auth import IntrospectionClaims, require_compute_token
 from crypt4gh_recryptor_service.compute_store import (canonical_public_key,
                                                       Claimant,
@@ -11,7 +11,7 @@ from crypt4gh_recryptor_service.compute_store import (canonical_public_key,
                                                       IssuedKey,
                                                       KeypairMaterial,
                                                       UnknownComputeKey)
-from crypt4gh_recryptor_service.config import ComputeSettings, get_compute_settings
+from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair_material,
                                               crypt4gh_recrypt_header_with_key_material,
                                               decode_header_payload,
@@ -21,7 +21,8 @@ from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
                                                ComputeRecryptHeaderToJobKeyParams,
                                                ComputeRecryptHeaderToJobKeyResponse,
                                                ComputeRecryptHeaderToUserKeyParams,
-                                               ComputeRecryptHeaderToUserKeyResponse)
+                                               ComputeRecryptHeaderToUserKeyResponse,
+                                               InfoResponse)
 from crypt4gh_recryptor_service.passphrase import get_private_key_passphrase
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -38,8 +39,8 @@ async def generate_compute_keypair(settings: ComputeSettings, passphrase: str) -
 
 
 @public_router.get('/info')
-async def info(settings: Annotated[ComputeSettings, Depends(get_compute_settings)]) -> dict:
-    return common_info(settings)
+async def info() -> InfoResponse:
+    return service_info(ServerMode.COMPUTE)
 
 
 @public_router.post('/get_compute_key_info')

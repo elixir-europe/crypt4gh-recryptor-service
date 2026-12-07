@@ -1,12 +1,12 @@
 from typing import Annotated
 
-from crypt4gh_recryptor_service.app import app, common_info, configure_user_cors
-from crypt4gh_recryptor_service.config import get_user_settings, UserSettings
+from crypt4gh_recryptor_service.app import app, configure_user_cors, service_info
+from crypt4gh_recryptor_service.config import get_user_settings, ServerMode, UserSettings
 from crypt4gh_recryptor_service.crypt import (crypt4gh_recrypt_header,
                                               decode_header_payload,
                                               encode_header_payload)
 from crypt4gh_recryptor_service.exchange import fetch_compute_key_info
-from crypt4gh_recryptor_service.models import UserRecryptParams, UserRecryptResponse
+from crypt4gh_recryptor_service.models import InfoResponse, UserRecryptParams, UserRecryptResponse
 from crypt4gh_recryptor_service.passphrase import get_private_key_passphrase
 from crypt4gh_recryptor_service.storage import HashedStrFile
 from crypt4gh_recryptor_service.util import request_staging_dir
@@ -25,8 +25,8 @@ def require_user_sign_in(request: Request) -> str:
 
 
 @router.get('/info')
-async def info(settings: Annotated[UserSettings, Depends(get_user_settings)]) -> dict:
-    return common_info(settings)
+async def info() -> InfoResponse:
+    return service_info(ServerMode.USER)
 
 
 @router.post('/recrypt_header')
@@ -51,8 +51,7 @@ async def recrypt_header(
             in_header,
             settings.user_private_key_path,
             compute_public_key_file.path,
-            decryption_passphrase=passphrase,
-            verbose=settings.dev_mode)
+            decryption_passphrase=passphrase)
 
     return UserRecryptResponse(
         header=encode_header_payload(out_header),  # type: ignore

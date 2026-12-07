@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Union
+from typing import Literal, Union
 
 from crypt4gh_recryptor_service.validators import to_iso
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -7,6 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 class ApiModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
+
+
+class InfoResponse(BaseModel):
+    name: Literal['crypt4gh-recryptor-service'] = 'crypt4gh-recryptor-service'
+    version: str
+    mode: Literal['user', 'compute']
 
 
 class ComputeKeyInfo(ApiModel):

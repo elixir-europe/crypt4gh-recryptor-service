@@ -197,7 +197,7 @@ implementation.
 
 ## Progress
 
-- [ ] 1. `/info`
+- [x] 1. `/info`
 - [ ] 2. Settings models, sources, strict names and the YAML file
 - [ ] 3. Secrets module
 - [ ] 4. User key files
