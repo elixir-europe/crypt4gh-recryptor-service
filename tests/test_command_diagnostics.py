@@ -30,7 +30,8 @@ def _observe_exec(
 
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', observe)
     monkeypatch.setenv('C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE', MARKER)
-    monkeypatch.setenv(f'TEST_{MARKER}', 'present')
+    # A copy of the passphrase under another name must not reach the child either.
+    monkeypatch.setenv('TEST_COPY_OF_PASSPHRASE', MARKER)
     monkeypatch.setenv('PATH', f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
     return observed
 
@@ -42,8 +43,8 @@ def _assert_private_exec(observed: list[tuple[tuple[Any, ...], dict[str, str] | 
     for args, environment in observed:
         assert MARKER not in repr(args)
         assert environment is not None
-        assert all(
-            MARKER not in name and MARKER not in value for name, value in environment.items())
+        assert MARKER not in environment.values()
+        assert 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE' not in environment
 
 
 def test_key_generation_keeps_passphrase_out_of_process_and_diagnostics(
@@ -131,6 +132,22 @@ def test_recryption_does_not_allocate_an_unreserved_output_path(
         crypt4gh_recrypt_header(
             input_header, private_path, recipient_path, decryption_passphrase=MARKER))
     assert readable_session_keys(output, recipient) == [session_key]
+
+
+def test_a_short_passphrase_does_not_remove_unrelated_variables(
+        tmp_path: Annotated[Path, pytest.fixture],
+        monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
+    # The passphrase is part of PATH. Only a value that equals the passphrase is withheld.
+    observed = _observe_exec(monkeypatch)
+    short = os.sep
+    assert short in os.environ['PATH']
+    private_path = tmp_path / 'key.priv'
+
+    asyncio.run(crypt4gh_generate_keypair(private_path, tmp_path / 'key.pub', short, 'test'))
+
+    [(_args, environment)] = observed
+    assert environment is not None and environment['PATH'] == os.environ['PATH']
+    crypt4gh.keys.get_private_key(private_path, lambda: short)
 
 
 def test_runner_failure_reports_status_without_child_output_or_passphrase(
