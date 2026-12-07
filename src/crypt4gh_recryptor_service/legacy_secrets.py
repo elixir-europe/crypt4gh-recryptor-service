@@ -46,8 +46,14 @@ def _reject_yaml_passphrase(path: Path) -> None:
 def _reject_dotenv_passphrase(path: Path) -> None:
     if not path.exists():
         return
+    try:
+        names = list(dotenv_values(path))
+    except (OSError, UnicodeDecodeError):
+        # A decode error can quote the bytes around the passphrase.
+        raise LegacySecretError(
+            f'Cannot read the file {path.resolve()}. Correct it, then start again.') from None
     # The settings loader reads .env names without regard to case.
-    if any(name.upper() == PASSPHRASE_VARIABLE for name in dotenv_values(path)):
+    if any(name.upper() == PASSPHRASE_VARIABLE for name in names):
         raise LegacySecretError(
             f'The file {path.resolve()} sets {PASSPHRASE_VARIABLE}. The service no longer reads '
             f'the passphrase from {ENV_FILE}. Remove that line from the file, then supply the '

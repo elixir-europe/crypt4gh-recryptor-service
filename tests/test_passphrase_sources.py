@@ -276,6 +276,30 @@ def test_dotenv_passphrase_is_rejected_without_revealing_or_changing_it(
     assert dotenv.read_bytes() == before
 
 
+def _unreadable_dotenv(path: Path) -> None:
+    path.write_text(f'{PASSPHRASE_VARIABLE}={SECRET}\n')
+    path.chmod(0)
+
+
+def _non_utf8_dotenv(path: Path) -> None:
+    path.write_bytes(f'{PASSPHRASE_VARIABLE}={SECRET}\xff\n'.encode('latin-1'))
+
+
+@pytest.mark.parametrize(
+    'make_dotenv', [_unreadable_dotenv, _non_utf8_dotenv], ids=['unreadable', 'not-utf8'])
+@pytest.mark.parametrize('mode', MODES)
+def test_unusable_dotenv_is_rejected_with_guidance_without_revealing_it(
+        tmp_path: Annotated[Path, pytest.fixture], mode: ServerMode, make_dotenv) -> None:
+    dotenv = tmp_path / '.env'
+    make_dotenv(dotenv)
+
+    with pytest.raises(LegacySecretError) as excinfo:
+        reject_legacy_passphrases(mode)
+
+    assert str(dotenv.resolve()) in str(excinfo.value)
+    assert SECRET not in str(excinfo.value)
+
+
 @pytest.mark.parametrize('mode', MODES)
 def test_malformed_yaml_is_rejected_without_revealing_its_content(
         tmp_path: Annotated[Path, pytest.fixture], mode: ServerMode) -> None:
