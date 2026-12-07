@@ -85,11 +85,12 @@ boundaries. Line numbers refer to `75d6d22`.
   **(settings) Done:** `settings_types.py` holds the shared types, and the sections share one TLS
   context helper.
 - `util.run_in_subprocess` uses `shell=True` with paths and the host in an f-string
-  (`cert.py:41-50`). Use argument lists.
+  (`cert.py:41-50`). Use argument lists. **Done (branch review):** TLS setup runs mkcert with an
+  argument list, and the helper is removed.
 
 ## 3. Dead code
 
-- `util.async_run_in_subprocess` has no caller.
+- `util.async_run_in_subprocess` has no caller. **Done (branch review):** removed, with `ensure_dirs`.
 - `storage.HashedBytesFile` has no caller. All of `storage.py` goes away with the user-mode stdin
   change.
 - `app.py:14-29`: the module-level `app` and its `lifespan` (a `truststore` client in
@@ -189,3 +190,33 @@ boundaries. Line numbers refer to `75d6d22`.
 - `compute_server.py:139, 191-192`: probably covered only by subprocess tests.
 - Four `test_passphrase_sources` tests fail only under `coverage run`, with `PermissionError` on
   the deliberately unreadable `.env`. The normal suite passes them. Not a code fault.
+
+## Branch review of the settings harmonisation (2026-12-07)
+
+A review of `code-quality-review` against `main` found these items. All are done on the branch.
+
+- A TLS path template with a placeholder other than `{host}` passed validation and then stopped
+  TLS setup with a `KeyError`. `tls.cert_path` and `tls.key_path` now accept only `{host}`.
+- mkcert received the certificate paths in one shell string, so a path with a space was split.
+  mkcert now gets an argument list without a shell.
+- A file that a setting names, but that the service cannot read, gave a traceback. Such a file now
+  fails validation with the setting's name.
+- Each start wrote `c4gh_config.yml` again and removed the operator's comments, and the write was
+  not atomic. The file is now written only to add settings, through a temporary file that replaces
+  it in one step. PyYAML cannot keep comments, so a write that adds settings still removes them.
+- `keys.min_remaining_secs` could be equal to or more than `keys.lifetime_secs`. Then each new
+  compute key was too old to use. Such settings now fail validation.
+- `setup_files` and `load_settings` repeated the same source checks, and startup ran both.
+  `configure(mode)` now reads and checks the sources once.
+- `PulsarSettings` read the pinned certificate twice. It is now read once, and an error still
+  names `pulsar.client_certificate_path`.
+- `main.py` used a type variable with an `assert`, and a wrapper that only discarded a return
+  value. Both are removed.
+- Without a working directory in the validation context, `ServiceSettings` raised a `KeyError`. It
+  now gives a validation error.
+- The request dependency `get_private_key_passphrase` moved from `secret_sources.py` to `app.py`,
+  so that `secret_sources.py` does not import FastAPI.
+- The trust test helper had the return type `Any`; it now has a protocol type.
+
+Open: a problem with a whole section, such as `keys: 5` in the YAML file, is reported with an
+environment name for the section (`C4GH_RECRYPTOR_COMPUTE_KEYS`) that does not exist.

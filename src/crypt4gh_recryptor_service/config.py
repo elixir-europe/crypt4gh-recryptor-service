@@ -7,23 +7,27 @@ with `_` between a section and its field: `openbao.token_path` in compute mode i
 `C4GH_RECRYPTOR_COMPUTE_OPENBAO_TOKEN_PATH`.
 
 Every name in the sources must be declared. Secrets are never settings: they are read from the
-reserved `SECRETS_` group of each prefix (see `passphrase.py`), or from files that settings name.
-Messages name settings and variables, never their values.
+reserved `SECRETS_` group of each prefix (see `secret_sources.py`), or from files that settings
+name. Messages name settings and variables, never their values.
 """
 
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
 import json
 import os
 from pathlib import Path
 import ssl
-from typing import Annotated, Any, get_args, get_origin, Literal, overload
+import tempfile
+from typing import Any, get_args, get_origin, Literal, overload
 from urllib.parse import urlsplit
 
 from crypt4gh_recryptor_service.cert import load_pinned_client_certificate
 from crypt4gh_recryptor_service.settings_types import (ExistingFile,
+                                                       field_error,
                                                        Host,
+                                                       HostPathTemplate,
                                                        HttpsUrlText,
                                                        HttpsUrlWithoutCredentials,
                                                        NonEmptyStr,
@@ -37,8 +41,7 @@ from crypt4gh_recryptor_service.settings_types import (ExistingFile,
                                                        WorkingPath)
 from cryptography import x509
 from dotenv import dotenv_values
-from pydantic import (AfterValidator,
-                      Field,
+from pydantic import (Field,
                       field_validator,
                       model_validator,
                       NonNegativeInt,
@@ -124,8 +127,8 @@ def _tls_context(ca_path: Path | None) -> ssl.SSLContext:
 
 class TlsSettings(StrictModel):
     """Certificate and key of the service's HTTPS listeners. `{host}` is the listener host."""
-    cert_path: str = 'certs/{host}.pem'
-    key_path: str = 'certs/{host}-key.pem'
+    cert_path: HostPathTemplate = 'certs/{host}.pem'
+    key_path: HostPathTemplate = 'certs/{host}-key.pem'
 
 
 class UserKeySettings(StrictModel):
@@ -141,6 +144,15 @@ class ComputeKeySettings(StrictModel):
     id_prefix: str = 'cnk:'
     lifetime_secs: PositiveInt = int(timedelta(days=7).total_seconds())
     min_remaining_secs: NonNegativeInt = int(timedelta(days=1).total_seconds())
+
+    @field_validator('min_remaining_secs')
+    @classmethod
+    def _shorter_than_lifetime(cls, value: int, info: ValidationInfo) -> int:
+        # A new key that does not meet the minimum could never be used.
+        lifetime = info.data.get('lifetime_secs')
+        if lifetime is not None and value >= lifetime:
+            raise ValueError('Must be less than keys.lifetime_secs')
+        return value
 
     @property
     def lifetime(self) -> timedelta:
@@ -196,22 +208,21 @@ class ComputeKeycloakSettings(StrictModel):
         return _tls_context(self.ca_path)
 
 
-def _valid_pinned_certificate(path: Path) -> Path:
-    load_pinned_client_certificate(path)
-    return path
-
-
 class PulsarSettings(StrictModel):
     """The internal listener that only the pinned Pulsar client certificate can use."""
     host: Host = DEFAULT_HOST
     port: Port
-    client_certificate_path: Annotated[ExistingFile, AfterValidator(_valid_pinned_certificate)]
+    client_certificate_path: ExistingFile
     _client_certificate: x509.Certificate = PrivateAttr()
 
     @model_validator(mode='after')
     def _load_client_certificate(self) -> 'PulsarSettings':
-        # The field validator has checked the file; keep the certificate it holds now.
-        self._client_certificate = load_pinned_client_certificate(self.client_certificate_path)
+        # Read the file once: the certificate that is checked is the one that TLS trusts.
+        path = self.client_certificate_path
+        try:
+            self._client_certificate = load_pinned_client_certificate(path)
+        except ValueError as error:
+            raise field_error(type(self).__name__, 'client_certificate_path', path, error) from None
         return self
 
     @property
@@ -243,7 +254,10 @@ class ServiceSettings(StrictModel):
 
     @model_validator(mode='after')
     def _remember_working_dir(self, info: ValidationInfo) -> 'ServiceSettings':
-        self._working_dir = Path((info.context or {})[WORKING_DIR_CONTEXT])
+        working_dir = (info.context or {}).get(WORKING_DIR_CONTEXT)
+        if working_dir is None:
+            raise ValueError('The settings need the working directory')
+        self._working_dir = Path(working_dir)
         return self
 
     @property
@@ -403,6 +417,28 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return content
 
 
+@dataclass(frozen=True)
+class _Sources:
+    """The checked sources of one mode, read once."""
+    environment: dict[str, str | None]
+    dotenv: dict[str, str | None]
+    working_dir: Path
+    yaml_path: Path
+    content: dict[str, Any]
+
+
+def _read_sources(mode: ServerMode) -> _Sources:
+    """Read the environment, `.env` and the YAML file, and refuse every undeclared name."""
+    environment: dict[str, str | None] = dict(os.environ)
+    dotenv = _read_dotenv()
+    _check_names(environment, dotenv)
+    directory = _working_dir(mode, environment, dotenv)
+    yaml_path = directory / YAML_FILE
+    content = _read_yaml(yaml_path)
+    _check_yaml_keys(mode, yaml_path, content)
+    return _Sources(environment, dotenv, directory, yaml_path, content)
+
+
 def _working_dir(mode: ServerMode,
                  environment: Mapping[str, str | None],
                  dotenv: Mapping[str, str | None]) -> Path:
@@ -485,6 +521,20 @@ def describe_errors(mode: ServerMode, error: ValidationError) -> str:
     return '\n'.join(lines)
 
 
+def _validated(mode: ServerMode, sources: _Sources) -> ServiceSettings:
+    # Empty sections make a missing section report each of its required fields.
+    values = merge_settings({section: {} for section in section_names(mode)},
+                            sources.content,
+                            _values_from_variables(mode, sources.dotenv, ENV_FILE),
+                            _values_from_variables(mode, sources.environment, 'the environment'))
+    try:
+        return SETTINGS_MODELS[mode].model_validate(
+            values, context={WORKING_DIR_CONTEXT: sources.working_dir})
+    except ValidationError as error:
+        raise SettingsError(f'Invalid {mode.value} configuration:\n'
+                            f'{describe_errors(mode, error)}') from None
+
+
 @overload
 def load_settings(mode: Literal[ServerMode.USER]) -> UserSettings:
     ...
@@ -502,23 +552,27 @@ def load_settings(mode: ServerMode) -> ServiceSettings:
 
 def load_settings(mode: ServerMode) -> ServiceSettings:
     """Load and check the settings of the mode. Raises SettingsError with every problem."""
-    environment, dotenv = dict(os.environ), _read_dotenv()
-    _check_names(environment, dotenv)
-    directory = _working_dir(mode, environment, dotenv)
-    yaml_path = directory / YAML_FILE
-    content = _read_yaml(yaml_path)
-    _check_yaml_keys(mode, yaml_path, content)
-    # Empty sections make a missing section report each of its required fields.
-    values = merge_settings({section: {} for section in section_names(mode)},
-                            content,
-                            _values_from_variables(mode, dotenv, ENV_FILE),
-                            _values_from_variables(mode, environment, 'the environment'))
-    try:
-        return SETTINGS_MODELS[mode].model_validate(
-            values, context={WORKING_DIR_CONTEXT: directory})
-    except ValidationError as error:
-        raise SettingsError(f'Invalid {mode.value} configuration:\n'
-                            f'{describe_errors(mode, error)}') from None
+    return _validated(mode, _read_sources(mode))
+
+
+@overload
+def configure(mode: Literal[ServerMode.USER]) -> UserSettings:
+    ...
+
+
+@overload
+def configure(mode: Literal[ServerMode.COMPUTE]) -> ComputeSettings:
+    ...
+
+
+def configure(mode: ServerMode) -> ServiceSettings:
+    """Set up the working directory and its YAML file, then load the settings.
+
+    The sources are read once. Raises SettingsError with every problem.
+    """
+    sources = _read_sources(mode)
+    _complete_files(mode, sources)
+    return _validated(mode, sources)
 
 
 # The YAML file
@@ -548,27 +602,41 @@ def _with_defaults(model: type[StrictModel], mapping: Mapping[str, Any]) -> dict
     return complete
 
 
+def _write_private_file(path: Path, text: str) -> None:
+    """Replace the file in one step, so that a failed write leaves the earlier file."""
+    with tempfile.NamedTemporaryFile(
+            'w', dir=path.parent, prefix=f'.{path.name}.', delete=False) as temporary:
+        # NamedTemporaryFile makes the file with mode 0600.
+        try:
+            temporary.write(text)
+        except BaseException:
+            Path(temporary.name).unlink()
+            raise
+    os.replace(temporary.name, path)
+
+
+def _complete_files(mode: ServerMode, sources: _Sources) -> None:
+    sources.working_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (sources.working_dir / HEADERS_DIR).mkdir(mode=0o700, exist_ok=True)
+    # User key generation creates the directories of the configured key paths. Neither mode uses
+    # compute_keys: compute mode keeps its keys and claims in OpenBao. An existing compute_keys
+    # directory is left as it is.
+    complete = _with_defaults(SETTINGS_MODELS[mode], sources.content)
+    if complete != sources.content or not sources.yaml_path.exists():
+        # PyYAML does not keep comments, so the file is written only to add settings.
+        _write_private_file(sources.yaml_path, yaml.safe_dump(complete, sort_keys=False))
+    sources.yaml_path.chmod(0o600)
+
+
 def setup_files(mode: ServerMode) -> Path:
     """Create the working directory and complete its YAML file; return the working directory.
 
     The file gets every setting. Values already in the file stay. A missing setting gets its
-    default, or null if it is required. Values from the environment and `.env` are never
-    written. No settings object is made, so that a file that the operator has not filled in yet
-    can still be written.
+    default, or null if it is required. A file that has every setting is not written again, so
+    that its comments stay. Values from the environment and `.env` are never written. No
+    settings object is made, so that a file that the operator has not filled in yet can still be
+    written.
     """
-    environment, dotenv = dict(os.environ), _read_dotenv()
-    _check_names(environment, dotenv)
-    directory = _working_dir(mode, environment, dotenv)
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    (directory / HEADERS_DIR).mkdir(mode=0o700, exist_ok=True)
-    # User key generation creates the directories of the configured key paths. Neither mode uses
-    # compute_keys: compute mode keeps its keys and claims in OpenBao. An existing compute_keys
-    # directory is left as it is.
-    yaml_path = directory / YAML_FILE
-    content = _read_yaml(yaml_path)
-    _check_yaml_keys(mode, yaml_path, content)
-    complete = _with_defaults(SETTINGS_MODELS[mode], content)
-    yaml_path.touch(mode=0o600, exist_ok=True)
-    yaml_path.chmod(0o600)
-    yaml_path.write_text(yaml.safe_dump(complete, sort_keys=False))
-    return directory
+    sources = _read_sources(mode)
+    _complete_files(mode, sources)
+    return sources.working_dir

@@ -1,13 +1,12 @@
 from typing import Annotated
 
-from crypt4gh_recryptor_service.app import service_info
+from crypt4gh_recryptor_service.app import get_private_key_passphrase, service_info
 from crypt4gh_recryptor_service.config import ServerMode, UserSettings
 from crypt4gh_recryptor_service.crypt import (crypt4gh_recrypt_header,
                                               decode_header_payload,
                                               encode_header_payload)
 from crypt4gh_recryptor_service.exchange import fetch_compute_key_info
 from crypt4gh_recryptor_service.models import InfoResponse, UserRecryptParams, UserRecryptResponse
-from crypt4gh_recryptor_service.secret_sources import get_private_key_passphrase
 from crypt4gh_recryptor_service.storage import HashedStrFile
 from crypt4gh_recryptor_service.util import request_staging_dir
 from fastapi import APIRouter, Depends, HTTPException, Request

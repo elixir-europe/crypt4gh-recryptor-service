@@ -30,7 +30,6 @@ from crypt4gh_recryptor_service.config import (environment_name,
                                                secret_variables,
                                                ServerMode)
 from crypt4gh_recryptor_service.terminal import Terminal
-from fastapi import Request
 
 PASSPHRASE = 'private key passphrase'
 PASSPHRASE_SECRET = 'PRIVATE_KEY_PASSPHRASE'
@@ -157,19 +156,6 @@ def require_compute_passphrase(passphrase_path: Path | None) -> Secret:
             f'The passphrase from {passphrase.origin} is empty. Compute mode needs a non-empty '
             f'passphrase, because it encrypts the compute private keys with it.')
     return passphrase
-
-
-async def get_private_key_passphrase(request: Request) -> str | None:
-    """Request dependency: the passphrase that startup kept in the application's state.
-
-    Asynchronous, so that FastAPI does not move this attribute read to a worker thread.
-    """
-    try:
-        return request.app.state.private_key_passphrase
-    except AttributeError:
-        raise RuntimeError(
-            'The application has no private key passphrase from startup. Start the service with '
-            'the crypt4gh-recryptor-service command, not by serving the app directly.') from None
 
 
 # The compute secrets

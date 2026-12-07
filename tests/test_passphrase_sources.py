@@ -9,9 +9,9 @@ import os
 from pathlib import Path
 from typing import Annotated
 
+from crypt4gh_recryptor_service.app import get_private_key_passphrase
 from crypt4gh_recryptor_service.config import environment_name, ServerMode
 from crypt4gh_recryptor_service.secret_sources import (configured_passphrase,
-                                                       get_private_key_passphrase,
                                                        passphrase_variable,
                                                        require_compute_passphrase,
                                                        SecretSource,

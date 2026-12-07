@@ -82,3 +82,14 @@ def test_existing_leaf_certificate_and_key_are_kept_and_made_private(
     assert keyfile.read_text() == f'existing {keyfile.name}\n'
     assert _mode(certfile) == 0o600 and _mode(keyfile) == 0o600
     assert mkcert_calls.read_text().splitlines() == ['-install']
+
+
+def test_paths_with_spaces_reach_mkcert_as_single_arguments(
+        tmp_path: Annotated[Path, pytest.fixture], mkcert_calls: Annotated[Path,
+                                                                           pytest.fixture]) -> None:
+    settings = user_settings(tmp_path / 'working dir', {'tls.cert_path': 'my certs/{host}.pem'})
+
+    certfile, keyfile = setup_ssl_cert(settings)
+
+    assert certfile.read_text() == 'certificate\n' and keyfile.read_text() == 'key\n'
+    assert _mode(certfile) == 0o600 and _mode(keyfile) == 0o600

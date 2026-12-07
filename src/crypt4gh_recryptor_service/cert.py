@@ -1,7 +1,7 @@
 from pathlib import Path
+import subprocess
 from typing import TYPE_CHECKING, TypeVar
 
-from crypt4gh_recryptor_service.util import run_in_subprocess
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
@@ -34,19 +34,22 @@ def load_pinned_client_certificate(path: Path) -> x509.Certificate:
     return certificate
 
 
+def _mkcert(*arguments: str) -> None:
+    """Run mkcert with each argument as one argument, without a shell."""
+    command = ['mkcert', *arguments]
+    print(f'Running: {" ".join(command)}', flush=True)
+    subprocess.run(command, check=True)
+
+
 def setup_ssl_cert(settings: 'ServiceSettings') -> tuple[Path, Path]:
-    run_in_subprocess('mkcert -install', verbose=True)
+    _mkcert('-install')
     certfile_path = settings.cert_path
     keyfile_path = settings.key_path
 
     if not (certfile_path.exists() and keyfile_path.exists()):
         for directory in {certfile_path.parent, keyfile_path.parent}:
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        run_in_subprocess(
-            f'mkcert -cert-file {certfile_path} '
-            f'-key-file {keyfile_path} '
-            f'{settings.host}',
-            verbose=True)
+        _mkcert('-cert-file', str(certfile_path), '-key-file', str(keyfile_path), settings.host)
 
     certfile_path.chmod(mode=0o600)
     keyfile_path.chmod(mode=0o600)

@@ -6,7 +6,7 @@ does. With a `ca_path` setting, it trusts only the CA certificates in that file.
 
 from pathlib import Path
 import ssl
-from typing import Annotated, Any
+from typing import Annotated, Any, Protocol
 
 from crypt4gh_recryptor_service.config import ComputeSettings
 from crypt4gh_recryptor_service.settings_types import WORKING_DIR_CONTEXT
@@ -17,10 +17,19 @@ import truststore
 from service_settings import as_yaml_mapping, placeholder_compute_settings, user_settings
 from tls_certificates import TlsMaterial
 
+TmpPath = Annotated[Path, pytest.fixture]
+Tls = Annotated[TlsMaterial, pytest.fixture]
 SECTIONS = ['user keycloak', 'user compute', 'compute keycloak', 'compute openbao']
 
 
-def _section(name: str, directory: Path, tls: TlsMaterial, ca_path: str | None) -> Any:
+class TlsClientSettings(Protocol):
+    """A settings section of a server that the service connects to."""
+    def tls_context(self) -> ssl.SSLContext:
+        ...
+
+
+def _section(name: str, directory: Path, tls: TlsMaterial,
+             ca_path: str | None) -> TlsClientSettings:
     mode, section = name.split()
     settings: dict[str, Any] = {f'{section}.ca_path': ca_path}
     if mode == 'user':
@@ -31,9 +40,9 @@ def _section(name: str, directory: Path, tls: TlsMaterial, ca_path: str | None) 
 
 
 @pytest.mark.parametrize('name', SECTIONS)
-def test_without_a_ca_path_the_operating_system_trust_store_is_used(
-        tmp_path: Annotated[Path, pytest.fixture], tls: Annotated[TlsMaterial, pytest.fixture],
-        name: str) -> None:
+def test_without_a_ca_path_the_operating_system_trust_store_is_used(tmp_path: TmpPath,
+                                                                    tls: Tls,
+                                                                    name: str) -> None:
     context = _section(name, tmp_path, tls, None).tls_context()
 
     assert isinstance(context, truststore.SSLContext)
@@ -41,9 +50,8 @@ def test_without_a_ca_path_the_operating_system_trust_store_is_used(
 
 
 @pytest.mark.parametrize('name', SECTIONS)
-def test_with_a_ca_path_only_its_certificates_are_trusted(
-        tmp_path: Annotated[Path, pytest.fixture], tls: Annotated[TlsMaterial, pytest.fixture],
-        name: str) -> None:
+def test_with_a_ca_path_only_its_certificates_are_trusted(tmp_path: TmpPath, tls: Tls,
+                                                          name: str) -> None:
     context = _section(name, tmp_path, tls, str(tls.ca)).tls_context()
 
     assert not isinstance(context, truststore.SSLContext)

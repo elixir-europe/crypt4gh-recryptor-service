@@ -74,6 +74,15 @@ def _load_error(mode: ServerMode) -> str:
     return str(error.value)
 
 
+def _unreadable(path: Path) -> None:
+    path.write_text(f'NAME={MARKER}\n')
+    path.chmod(0)
+
+
+def _not_utf8(path: Path) -> None:
+    path.write_bytes(f'NAME={MARKER}\xff\n'.encode('latin-1'))
+
+
 @pytest.fixture
 def required(tmp_path: TmpPath, tls: Annotated[TlsMaterial,
                                                pytest.fixture]) -> dict[ServerMode, dict[str, Any]]:
@@ -123,7 +132,7 @@ ENVIRONMENT_CASES = [
     (ServerMode.USER, ('compute', 'port'), '7001', 7001),
     (ServerMode.USER, PORT, '7002', 7002),
     (ServerMode.COMPUTE, ('openbao', 'mount'), 'other', 'other'),
-    (ServerMode.COMPUTE, ('keys', 'lifetime_secs'), '30', 30),
+    (ServerMode.COMPUTE, ('keys', 'lifetime_secs'), '172800', 172800),
     (ServerMode.COMPUTE, ('pulsar', 'port'), '7003', 7003),
 ]
 
@@ -424,6 +433,50 @@ def test_relative_certificate_path_that_is_missing_names_the_setting(monkeypatch
     assert 'keycloak.ca_path (' in _load_error(ServerMode.USER)
 
 
+@pytest.mark.parametrize(
+    'template', ['certs/{name}.pem', 'certs/{host.pem', 'certs/{0}.pem'],
+    ids=['unknown-name', 'open-brace', 'position'])
+@pytest.mark.parametrize('setting', ['tls.cert_path', 'tls.key_path'])
+def test_tls_path_template_with_another_placeholder_names_the_setting(monkeypatch: MonkeyPatch,
+                                                                      required: Required,
+                                                                      setting: str,
+                                                                      template: str) -> None:
+    _set_environment(monkeypatch, ServerMode.USER, required[ServerMode.USER] | {setting: template})
+
+    assert f'\n{setting} (' in _load_error(ServerMode.USER)
+
+
+@pytest.mark.parametrize(
+    'setting', ['keycloak.ca_path', 'openbao.token_path', 'pulsar.client_certificate_path'])
+def test_unreadable_file_names_the_setting_without_its_content(tmp_path: TmpPath,
+                                                               monkeypatch: MonkeyPatch,
+                                                               required: Required,
+                                                               setting: str) -> None:
+    unreadable = tmp_path / 'unreadable'
+    _unreadable(unreadable)
+    _set_environment(monkeypatch,
+                     ServerMode.COMPUTE,
+                     required[ServerMode.COMPUTE] | {setting: str(unreadable)})
+
+    message = _load_error(ServerMode.COMPUTE)
+
+    assert f'\n{setting} (' in message and MARKER not in message
+
+
+@pytest.mark.parametrize('remaining', [3600, 7200], ids=['equal', 'longer'])
+def test_minimum_remaining_lifetime_must_be_shorter_than_the_lifetime(monkeypatch: MonkeyPatch,
+                                                                      required: Required,
+                                                                      remaining: int) -> None:
+    _set_environment(
+        monkeypatch,
+        ServerMode.COMPUTE,
+        required[ServerMode.COMPUTE] | {
+            'keys.lifetime_secs': 3600, 'keys.min_remaining_secs': remaining
+        })
+
+    assert '\nkeys.min_remaining_secs (' in _load_error(ServerMode.COMPUTE)
+
+
 # The YAML file
 
 
@@ -467,6 +520,30 @@ def test_setup_keeps_values_and_never_writes_environment_dotenv_or_secret_values
 
 
 @pytest.mark.parametrize('mode', MODES)
+def test_setup_leaves_a_complete_file_and_its_comments_unchanged(tmp_path: TmpPath,
+                                                                 mode: ServerMode) -> None:
+    setup_files(mode)
+    path = _yaml_path(tmp_path, mode)
+    commented = '# Operator note: kept.\n' + path.read_text()
+    path.write_text(commented)
+
+    setup_files(mode)
+
+    assert path.read_text() == commented
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_setup_completes_a_file_without_leaving_other_files(tmp_path: TmpPath,
+                                                            mode: ServerMode) -> None:
+    path = _write_yaml(tmp_path, mode, {'host': 'kept-host'})
+
+    setup_files(mode)
+
+    assert yaml.safe_load(path.read_text())['host'] == 'kept-host'
+    assert sorted(child.name for child in path.parent.iterdir()) == ['c4gh_config.yml', 'headers']
+
+
+@pytest.mark.parametrize('mode', MODES)
 def test_setup_refuses_an_undeclared_key_and_leaves_the_file(tmp_path: TmpPath,
                                                              mode: ServerMode) -> None:
     path = _write_yaml(tmp_path, mode, {'private_key_passphrase': MARKER})
@@ -496,15 +573,6 @@ def test_setup_creates_no_key_directories_and_keeps_an_existing_one(tmp_path: Tm
 
 
 # Unusable files
-
-
-def _unreadable(path: Path) -> None:
-    path.write_text(f'NAME={MARKER}\n')
-    path.chmod(0)
-
-
-def _not_utf8(path: Path) -> None:
-    path.write_bytes(f'NAME={MARKER}\xff\n'.encode('latin-1'))
 
 
 @pytest.mark.parametrize('make_dotenv', [_unreadable, _not_utf8], ids=['unreadable', 'not-utf8'])

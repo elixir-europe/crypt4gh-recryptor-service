@@ -2,7 +2,7 @@ from collections.abc import Sequence
 
 from crypt4gh_recryptor_service.config import ServerMode, validate_allowed_origins, VERSION
 from crypt4gh_recryptor_service.models import InfoResponse
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import Lifespan
 
@@ -29,3 +29,16 @@ def configure_user_cors(fastapi_app: FastAPI, allowed_origins: Sequence[str]) ->
 
 def service_info(mode: ServerMode) -> InfoResponse:
     return InfoResponse(version=VERSION, mode=mode.value)
+
+
+async def get_private_key_passphrase(request: Request) -> str | None:
+    """Request dependency: the passphrase that startup kept in the application's state.
+
+    Asynchronous, so that FastAPI does not move this attribute read to a worker thread.
+    """
+    try:
+        return request.app.state.private_key_passphrase
+    except AttributeError:
+        raise RuntimeError(
+            'The application has no private key passphrase from startup. Start the service with '
+            'the crypt4gh-recryptor-service command, not by serving the app directly.') from None

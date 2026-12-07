@@ -489,15 +489,17 @@ def test_failed_compute_generation_does_not_release_a_confirmed_claim(
 
 
 @pytest.mark.parametrize('settings_overrides', [{
-    'keys.lifetime_secs': '30', 'keys.min_remaining_secs': '60'
+    'keys.lifetime_secs': '2', 'keys.min_remaining_secs': '1'
 }])
 def test_claim_survives_compute_key_renewal(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture]) -> None:
-    # Pairs never meet the minimum remaining lifetime, so every request renews the pair.
+    # A pair expires 2 s (whole seconds) after it is made. After 1.5 s, less than the minimum
+    # of 1 s remains, so the next request renews the pair.
     compute_listeners.keycloak.subjects['token-b'] = 'user-b'
     key = PrivateKey.generate()
     first = compute_listeners.request_compute_key(key)
     assert first.status_code == 200
+    time.sleep(1.5)
     renewed = compute_listeners.request_compute_key(key)
     assert renewed.status_code == 200
     assert (first.json()['crypt4gh_compute_keypair_id']

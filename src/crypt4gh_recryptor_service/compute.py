@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from crypt4gh_recryptor_service.app import service_info
+from crypt4gh_recryptor_service.app import get_private_key_passphrase, service_info
 from crypt4gh_recryptor_service.compute_auth import IntrospectionClaims, require_compute_token
 from crypt4gh_recryptor_service.compute_store import (canonical_public_key,
                                                       Claimant,
@@ -23,7 +23,6 @@ from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
                                                ComputeRecryptHeaderToUserKeyParams,
                                                ComputeRecryptHeaderToUserKeyResponse,
                                                InfoResponse)
-from crypt4gh_recryptor_service.secret_sources import get_private_key_passphrase
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 public_router = APIRouter()

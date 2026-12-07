@@ -131,11 +131,14 @@ def _no_tls_setup() -> None:
     pass
 
 
+TlsSetup = Callable[[], object]
+
+
 @asynccontextmanager
 async def compute_servers(
         settings: ComputeSettings,
         passphrase: str,
-        prepare_tls: Callable[[], None] = _no_tls_setup) -> AsyncIterator[list[uvicorn.Server]]:
+        prepare_tls: TlsSetup = _no_tls_setup) -> AsyncIterator[list[uvicorn.Server]]:
     """Check OpenBao, then set up TLS and build both servers.
 
     OpenBao must supply the Keycloak client secret, and the passphrase must unlock the passphrase
@@ -162,7 +165,7 @@ async def compute_servers(
 
 async def serve(settings: ComputeSettings,
                 passphrase: str,
-                prepare_tls: Callable[[], None] = _no_tls_setup) -> None:
+                prepare_tls: TlsSetup = _no_tls_setup) -> None:
     async with compute_servers(settings, passphrase, prepare_tls) as servers:
         await serve_until_either_stops(servers)
 
