@@ -23,7 +23,7 @@ from crypt4gh_recryptor_service.compute import ComputeKeys
 from crypt4gh_recryptor_service.compute_store import (Claimant,
                                                       ComputeStore,
                                                       KeyPolicy,
-                                                      record_locator)
+                                                      claim_record_path)
 from crypt4gh_recryptor_service.config import ServerMode, setup_files, VERSION
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair_material
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
@@ -348,7 +348,7 @@ def test_unavailable_or_invalid_store_is_503_not_404(client: Annotated[ComputeCl
                                                      job_public_key: Annotated[str, pytest.fixture],
                                                      route: str) -> None:
     key_id = client.issue(user_public_key)['crypt4gh_compute_keypair_id']
-    path = f'claims/{record_locator(user_public_key)}'
+    path = claim_record_path(user_public_key)
     client.kv.replace_latest(path, client.kv.latest(path) | {'schema_version': 99})
 
     invalid = client.post(route, json=_job_request(key_id, job_public_key))
@@ -453,8 +453,8 @@ def test_cancelling_real_runner_stops_the_child(
     # Replace the runner program with a blocking child; keep the process and route lifecycles.
     info = client.issue(user_public_key)
     key_id = info['crypt4gh_compute_keypair_id']
-    private_key = client.kv.latest(f'claims/{record_locator(user_public_key)}')['pairs'][
-        key_id.rsplit('.', 1)[1]]['private_key']
+    private_key = client.kv.latest(claim_record_path(user_public_key))['pairs'][key_id.rsplit(
+        '.', 1)[1]]['private_key']
     ready = tmp_path / 'child-ready'
     original_exec = asyncio.create_subprocess_exec
 
@@ -556,8 +556,8 @@ def test_real_compute_keys_work_with_an_unattended_passphrase_source(
     assert to_job.status_code == 200 and to_user.status_code == 200
     assert session_keys(to_job.json()['crypt4gh_header'], job) == [session_key]
     assert session_keys(to_user.json()['crypt4gh_header'], user) == [session_key]
-    pair = client.kv.latest(f'claims/{record_locator(public_key_pem(user))}')['pairs'][
-        key_id.rsplit('.', 1)[1]]
+    pair = client.kv.latest(claim_record_path(public_key_pem(user)))['pairs'][key_id.rsplit('.',
+                                                                                            1)[1]]
     private_key_file = tmp_path / 'stored-compute-key'
     private_key_file.write_text(pair['private_key'])
     crypt4gh.keys.get_private_key(private_key_file, lambda: secret)

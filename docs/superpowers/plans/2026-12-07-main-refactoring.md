@@ -284,6 +284,17 @@ The user approved this plan and the recommendations of all five open questions o
 - Refactor checkpoint: the suite was green before (706 passed) and after (707 passed). The
   listener tests and the real-OpenBao suite (15 tests) passed.
 
+### Slice 6 (in progress)
+
+- Part 1, shared constants: `claim_record_path` in `compute_store.py` is used by the store and
+  the tests; the integration `_locator` is gone. `test_compute_store._path` stays an independent
+  copy of the locator format, and a new test pins `claim_record_path` to it. `openbao_double`
+  takes `KEYCLOAK_SECRET_PATH` and `CAS_MISMATCH` from production. Suite: 708 passed;
+  real-OpenBao suite: 15 passed.
+- Remaining: one `KeyPolicy` and production app factories in the tests, `MockOpenBao` replies
+  from the KV models, the duplicates (`_observe_exec`, `Clock`, `_state_files`, environment
+  clean-up), the TLS fence choice, `anyio_backend` and async tests, and the clean-code items.
+
 ## Progress
 
 - [x] 1. Layering and names

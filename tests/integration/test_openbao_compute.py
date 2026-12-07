@@ -14,7 +14,6 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime
-from hashlib import sha256
 import os
 from pathlib import Path
 import subprocess
@@ -22,6 +21,7 @@ import threading
 import time
 from typing import Annotated, cast, Iterator, NamedTuple
 
+from crypt4gh_recryptor_service.compute_store import claim_record_path, record_locator
 from crypt4gh_recryptor_service.compute_server import compute_servers, ComputeStartupError
 from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
 from crypt4gh_recryptor_service.passphrase_check import CHECK_RECORD_PATH
@@ -122,8 +122,8 @@ def compute(
                                  keycloak)
 
 
-def _locator(user_key: PrivateKey) -> str:
-    return sha256(public_key_pem(user_key).encode()).hexdigest()
+def _claim_path(user_key: PrivateKey) -> str:
+    return claim_record_path(public_key_pem(user_key))
 
 
 def test_issued_compute_key_is_committed_in_openbao_and_reused(
@@ -137,11 +137,12 @@ def test_issued_compute_key_is_committed_in_openbao_and_reused(
     assert first.status_code == repeat.status_code == 200
     info = first.json()
     assert repeat.json() == info
-    record = openbao.read_record(f'claims/{_locator(user_key)}')['data']
+    record = openbao.read_record(_claim_path(user_key))['data']
     assert record['claimant'] == {'issuer': 'https://realm.test', 'subject': 'user-a'}
     assert record['user_public_key'] == public_key_pem(user_key)
     pair_id = record['current_pair_id']
-    assert info['crypt4gh_compute_keypair_id'] == f'cnk:{_locator(user_key)}.{pair_id}'
+    key_locator = record_locator(public_key_pem(user_key))
+    assert info['crypt4gh_compute_keypair_id'] == f'cnk:{key_locator}.{pair_id}'
     pair = record['pairs'][pair_id]
     assert pair['public_key'] == info['crypt4gh_compute_public_key']
     assert pair['private_key'].startswith('-----BEGIN CRYPT4GH PRIVATE KEY-----')
@@ -368,7 +369,7 @@ def test_deleted_or_destroyed_record_fails_closed_and_is_not_recreated(
     compute.keycloak.subjects['token-b'] = 'user-b'
     user_key = PrivateKey.generate()
     info = request_compute_key(compute.tls, compute.public_url, user_key).json()
-    path = f'claims/{_locator(user_key)}'
+    path = _claim_path(user_key)
     if damage == 'deleted':
         openbao.delete_latest_version(path)
     else:
@@ -397,7 +398,7 @@ def test_known_limitation_complete_record_loss_allows_a_new_first_claim(
     compute.keycloak.subjects['token-b'] = 'user-b'
     user_key = PrivateKey.generate()
     lost = request_compute_key(compute.tls, compute.public_url, user_key).json()
-    openbao.delete_metadata(f'claims/{_locator(user_key)}')
+    openbao.delete_metadata(_claim_path(user_key))
 
     other = request_compute_key(
         compute.tls, compute.public_url, user_key, headers={'Authorization': 'Bearer token-b'})
@@ -412,7 +413,7 @@ def test_known_limitation_complete_record_loss_allows_a_new_first_claim(
 
     assert [other.status_code, owner.status_code, lookup.status_code] == [200, 409, 404]
     assert other.json()['crypt4gh_compute_keypair_id'] != lost['crypt4gh_compute_keypair_id']
-    record = openbao.read_record(f'claims/{_locator(user_key)}')['data']
+    record = openbao.read_record(_claim_path(user_key))['data']
     assert record['claimant'] == {'issuer': 'https://realm.test', 'subject': 'user-b'}
 
 
@@ -566,7 +567,7 @@ def test_concurrent_rotation_keeps_every_issued_pair_and_its_expiration(
     assert [response.status_code for response in rotated] == [200] * 4
     processes.stop()
     openbao.restart()
-    record = openbao.read_record(f'claims/{_locator(user_key)}')['data']
+    record = openbao.read_record(_claim_path(user_key))['data']
     issued = [first.json()] + [response.json() for response in rotated]
     for info in issued:
         pair = record['pairs'][info['crypt4gh_compute_keypair_id'].rsplit('.', 1)[1]]

@@ -62,6 +62,11 @@ def record_locator(user_public_key: str) -> str:
     return sha256(user_public_key.encode('utf8')).hexdigest()
 
 
+def claim_record_path(user_public_key: str) -> str:
+    """The OpenBao KV path of the claim record of a canonical user public key."""
+    return f'{CLAIMS_PATH}/{record_locator(user_public_key)}'
+
+
 def _canonical(value: str) -> str:
     if canonical_public_key(value) != value:
         raise ValueError('Not in the canonical form')
@@ -214,7 +219,7 @@ class ComputeStore:
         conflict or an uncertain write leads to a fresh read; attempts are bounded.
         """
         locator = record_locator(user_public_key)
-        path = f'{CLAIMS_PATH}/{locator}'
+        path = claim_record_path(user_public_key)
         for _ in range(MAX_ISSUE_ATTEMPTS):
             stored = await self._read(path)
             if stored is None:

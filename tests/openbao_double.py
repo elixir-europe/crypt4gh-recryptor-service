@@ -7,6 +7,8 @@ production OpenBao client. Neither establishes real OpenBao semantics: see
 tests/integration/test_openbao_compute.py for CAS, durability, TLS, authentication and policy.
 """
 
+from crypt4gh_recryptor_service.openbao import CAS_MISMATCH
+from crypt4gh_recryptor_service.secret_sources import KEYCLOAK_SECRET_PATH
 from collections.abc import Callable
 import copy
 from dataclasses import dataclass, field
@@ -25,7 +27,6 @@ from tls_certificates import TlsMaterial
 MOUNT = 'recryptor'
 PATH_PREFIX = 'deployment'
 SERVICE_TOKEN = 'synthetic-openbao-service-token'
-KEYCLOAK_SECRET_PATH = 'keycloak'
 
 Fault = Callable[[], None]
 
@@ -133,9 +134,7 @@ class MockOpenBao(HttpsTestServer):
         try:
             version = self.kv.commit(record_path, request['data'], request['options']['cas'])
         except OpenBaoConflict:
-            return 400, json.dumps({
-                'errors': ['check-and-set parameter did not match the current version']
-            }).encode()
+            return 400, json.dumps({'errors': [f'{CAS_MISMATCH} the current version']}).encode()
         if self.drop_next_write_response:
             self.drop_next_write_response = False
             return None

@@ -6,6 +6,7 @@ tests those against a real server. Key material is real Crypt4GH material.
 """
 
 import base64
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
 
@@ -16,6 +17,7 @@ from crypt4gh_recryptor_service.compute_store import (Claimant,
                                                       ExpiredComputeKey,
                                                       KeyPolicy,
                                                       MAX_ISSUE_ATTEMPTS,
+                                                      claim_record_path,
                                                       record_locator,
                                                       UnknownComputeKey)
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
@@ -85,7 +87,13 @@ def user_key() -> str:
 
 
 def _path(user_key: str) -> str:
-    return f'claims/{record_locator(user_key)}'
+    # An independent copy of the stored locator format: claims/<SHA-256 of the key text>.
+    return 'claims/' + hashlib.sha256(user_key.encode('utf8')).hexdigest()
+
+
+def test_claim_record_path_has_the_stored_locator_format() -> None:
+    user_key = public_key_pem(PrivateKey.generate())
+    assert claim_record_path(user_key) == _path(user_key)
 
 
 @pytest.mark.parametrize('variant',
