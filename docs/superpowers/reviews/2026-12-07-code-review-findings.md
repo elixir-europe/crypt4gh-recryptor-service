@@ -1,0 +1,178 @@
+# Code review findings (2026-12-07)
+
+**Status:** Review record for later work. These are findings, not approved changes. The user
+decided to do the [settings harmonisation](../specs/2026-12-07-settings-harmonisation-design.md)
+first and to return to the other findings after it. Items marked **(settings)** are part of that
+design. Do not do them again in the later refactoring.
+
+**Scope:** All code on `main` at `75d6d22`, including tests. The review focused on refactoring,
+DRY, clean code, descriptive names, test coverage, Python types and pydantic models at API
+boundaries. Line numbers refer to `75d6d22`.
+
+**Decisions already made by the user (2026-12-07):**
+
+- Take all findings.
+- The stored claim record model also becomes the store's domain type. It replaces the
+  `ClaimRecord`, `ComputeKeypair` and `Claimant` dataclasses.
+- `crypt4gh_header` becomes a model type with strict base64 decoding. The current 422 response
+  `{"detail": "Malformed or undecryptable crypt4gh_header"}` stays.
+- `/info` returns `name`, `version` and `mode`, where `mode` is `user` or `compute`, through an
+  `InfoResponse` model. **(settings)**
+
+## 1. Pydantic models at boundaries
+
+| Boundary | Now | Proposal |
+| --- | --- | --- |
+| Stored claim record (`compute_store.py:130-210`) | Hand-written field sets, `_non_blank`, `_keypair`, `to_data` and `from_data` that catch `KeyError`, `TypeError`, `ValueError` and `AttributeError`. | Frozen models that forbid extra fields: `schema_version: Literal[1]`, `AwareDatetime` serialized with `to_iso`, annotated `CanonicalPublicKey` and `PairId` types, a model validator for `current_pair_id`, the locator check through validation context. `to_data` becomes `model_dump(mode='json')`. |
+| Passphrase check record (`passphrase_check.py:20, 55-75`) | Same pattern with `_FIELDS` and `isinstance`. | `PassphraseCheckRecord` model with `schema_version: Literal[1]`. |
+| OpenBao KV responses and requests (`openbao.py:86-104, 153-161`) | Nested dict indexing and `isinstance` checks. | `KvReadResponse` and `KvWriteResponse` with `StrictInt`, read with `model_validate_json`. `ValidationError` maps to `OpenBaoUnavailable` or `OpenBaoUncertainWrite`. A `KvWriteRequest` model builds the body. |
+| Runner output (`crypt.py`, `crypt4gh_generate_keypair_material`) | `json.loads` and `KeyError`. | `KeypairMaterial` becomes a model, shared by both sides of the pipe: `model_validate_json` in the parent and `model_dump_json` in the runner. |
+| Runner payloads (`crypt_runner.py`) | `payload['header']` on `dict[str, Any]`. | One payload model for each operation, shared by parent and child. |
+| Keycloak token response (`user_server.py:116-124`) | Manual checks of `access_token`, `expires_in` and `token_type`, and a broad `except`. | `TokenResponse` model: non-empty `access_token`, finite positive `expires_in`, `token_type` that is `bearer` without regard to case. |
+| Sign-in callback query (`user_server.py:92-99`) | Three `query_params.get` calls with manual checks. | A small query model. |
+| Compute key conflict response (`exchange.py:21-32`, `compute.py:219`) | The literal `'key_claim_conflict'` in two modules, and nested `try` blocks that parse `detail`. | A shared `ClaimConflictDetail` model and constant. Parse the error body with the model. |
+| API header field (`models.py`) | `header: str` with `min_length=1` in five models. The routes decode base64 leniently (`crypt.py:34-38`). | A shared `Crypt4ghHeader` annotated type with strict base64 decoding. An exception handler keeps today's 422 body for this field. |
+| Shared API fields (`models.py`) | `crypt4gh_compute_keypair_id` repeated three times. `ComputeKeyInfo` uses `Union[datetime, str]` and a validator that converts to `str`. | Annotated field types used once each. Hold `datetime` and serialize it with `to_iso`. |
+| `/info` (`app.py:48-49`) | Returns a dict with `'mode': settings.dev_mode`. | **(settings)** `InfoResponse` with `name`, `version` and `mode` (`user` or `compute`). |
+| Settings and component configs (`config.py`, `compute_server.py:31-35, 137-165`, the `*Config` models) | Raw `str` settings with `''` defaults, and component models with aliases. | **(settings)** |
+
+## 2. Module structure and layering
+
+- `crypt.py` imports `ComputeKeypair` and `KeypairMaterial` from `compute_store`. The low-level
+  crypto module depends on the storage module. `passphrase_check` takes `KeyValueStore` and
+  `KeypairMaterial` from `compute_store`. Move `KeyValueStore` and `VersionedData` to
+  `openbao.py`. Move the key types and key-text helpers to a new `key_text.py`.
+- Crypt4GH PEM framing is coded in four places in production: the store constants and
+  `canonical_public_key`, the private key check in `_keypair`, and `_pem`, `_pem_lines` and
+  `_public_key` in the runner. Use one module. Keep the test copies in `crypt4gh_test_data.py`
+  and `key_material.py`: they are independent test oracles.
+- `generate_compute_keypair(settings, passphrase)` (`compute.py:36`) is wiring code in the routes
+  module and takes all settings for one field. Replace it with
+  `partial(crypt4gh_generate_keypair_material, passphrase, settings.private_key_comment)` in
+  `compute_server`.
+- The passphrase reaches the compute routes in two ways: `app.state` (`compute_server.py:95, 103`)
+  and the store's generator. Let the store, or a small `ComputeKeys` service, hold it. Then the
+  compute routes do not need `get_private_key_passphrase`.
+- `compute_server.py` has three near-duplicate pairs: `_public_lifespan` and `_internal_lifespan`,
+  `_public_app` and `_internal_app`, `_public_server` and `_internal_server`. Extract the shared
+  parts.
+- `_no_tls_setup` (`compute_server.py:168`) exists only as a default for tests. Make
+  `prepare_tls` required.
+- "Create with CAS 0, then on conflict or an uncertain write, read again" is in
+  `ComputeStore._try_write` and in `check_compute_passphrase`. Extract a shared
+  `create_or_read(kv, path, data)`.
+- User-mode recryption (`user.py:41-55`) writes the compute public key to a file in a staging
+  directory only to pass a path to the runner. Pass the key text through the runner's stdin, as
+  compute mode does. This removes `storage.py`, `request_staging_dir`, `HEADERS_DIR` and the
+  `headers` directory. The test for "no file is left" becomes "no file is written".
+- `crypt_runner.recrypt_header` and `recrypt_with_key_material` duplicate the recryption core
+  (`do_recrypt_stream` and `serialize`). Extract it.
+- `main.py`: `_serve_compute` and `_serve_user` repeat "echo, then exit 1" instead of `_fail`.
+  `_setup_and_run` uses `get_settings` and two `cast` calls. Separate `_run_user()` and
+  `_run_compute()` functions remove the `Union` and the casts. **(settings)** for the settings
+  part.
+- `user.py:15` and `:64` change the global `app` from `app.py` at import time, and line 15 loads
+  the user settings at import time. `user_server` builds its own app. Remove the import-time side
+  effects.
+- `user_server.UserAuthConfig.https_url` duplicates `compute_auth.HttpsUrlWithoutCredentials`.
+  `optional_ca` duplicates `OptionalFilePath`. `_tls_context` (`user_server.py:129`) duplicates
+  `KeycloakConfig.tls_context` and `OpenBaoConfig.tls_context`. Share one type and one helper.
+  **(settings)** for the config models.
+- `util.run_in_subprocess` uses `shell=True` with paths and the host in an f-string
+  (`cert.py:41-50`). Use argument lists.
+
+## 3. Dead code
+
+- `util.async_run_in_subprocess` has no caller.
+- `storage.HashedBytesFile` has no caller. All of `storage.py` goes away with the user-mode stdin
+  change.
+- `app.py:14-29`: the module-level `app` and its `lifespan` (a `truststore` client in
+  `state.client`) are not used by the services. Nothing reads `state.client`. Check whether the
+  `truststore` dependency is still needed.
+- The `verbose` parameters of `crypt4gh_recrypt_header` and `crypt4gh_generate_keypair` are never
+  used.
+- `dev_mode`: **(settings)**
+- `decryption_passphrase=None` default in `crypt4gh_recrypt_header_with_key_material` is never
+  used.
+
+## 4. Names, types and errors
+
+- `compute.py:62-95`: mypy reports 11 unused `type: ignore` comments on field lines. `user.py:59-60`
+  has two more. The three compute responses repeat the key-info fields. Use a
+  `_key_info_fields(issued)` helper. mypy is not in the project environment. Consider adding it
+  to the dev dependencies and to the checks.
+- mypy also reports `config.py:125`: the return type of `settings_customise_sources` does not
+  match the supertype. **(settings)**
+- `passphrase: str | None` in the compute routes (`compute.py:72, 88, 113`). Compute refuses an
+  empty passphrase, so the type is `str`.
+- `crypt4gh_recrypt_header_with_key_material` and `crypt4gh_generate_keypair_material` raise bare
+  `RuntimeError`. Add an `UnusableComputeKey` exception.
+- `crypt4gh_inspect_key_material` copies the exit code to `KeyPairStatus` mapping from
+  `crypt4gh_inspect_keypair`. Extract `_key_pair_status(operation, exit_code)`.
+- Spelling of "keypair" and "key pair" is mixed in new names (`KeypairMaterial`, `ComputeKeypair`,
+  `KeyPairStatus`, `inspect_key_material`). Choose one.
+- Renames: `compute_store` dependency to `get_compute_store`; `_try_write` to `_committed`;
+  `MAX_ATTEMPTS` to `MAX_ISSUE_ATTEMPTS`; `_record` in `passphrase_check` to `_check_record`.
+  `stored` holds a dict in `passphrase_check` but `VersionedData` in `compute_store`. The two
+  `SCHEMA_VERSION` constants go away with `Literal[1]`. `InvalidRecord` has only `pass`: give it a
+  docstring.
+- `crypt_runner._public_key` decodes Crypt4GH base64 without `validate=True`, but `_private_key`
+  validates. Make them consistent.
+- `UserService` (`user_server.py:133`) is a plain class that holds two values. Use a dataclass.
+- `require_user_sign_in` (`user.py:19-24`) uses `getattr` on `app.state` with a default.
+
+## 5. Tests
+
+### Shared constants and wiring between tests and production
+
+- `openbao_double.KEYCLOAK_SECRET_PATH` repeats `compute_server.KEYCLOAK_SECRET_PATH`. The
+  double's CAS error text repeats `openbao.CAS_MISMATCH`. `'keycloak'` is a literal in
+  `openbao_server.py` and the integration tests.
+- `f'claims/{record_locator(...)}'` is built in three test files and twice in production. Add a
+  production `claim_record_path(user_public_key)`. Keep one independent test that pins the stored
+  locator format. The integration `_locator` reimplements `record_locator`.
+- `KeyPolicy('cnk:', ...)` is built in three files. `ComputeStore` and the FastAPI app setup are
+  built in `test_compute_routes.py:85-108, 501` and `test_header_memory_only.py:230-236`. The test
+  apps differ from production: bare `FastAPI()` with dependency overrides against `create_app`
+  and lifespan state. Use production app factories that accept a store, or one fixture in
+  `compute_harness`.
+- `serving_compute` (`compute_harness.py:232`) repeats `compute_server.serve` only to collect the
+  servers.
+- `service_settings.SETTINGS_ENV_PREFIX` repeats `config.ENV_PREFIX`. **(settings)**
+- `MockOpenBao` can build replies from the new KV response models. `test_openbao_client.py` keeps
+  literal JSON as an independent check.
+
+### Duplicates inside the tests
+
+- `_observe_exec` is defined three times (`test_compute_key_handoff.py:33`,
+  `test_key_inspection.py:234`, `test_command_diagnostics.py:22`).
+- The environment is cleaned in four ways with two prefixes: `clean_environment` in
+  `test_passphrase_sources.py:35` (`C4GH_RECRYPTOR_`) and `test_user_key_startup.py:45`
+  (`C4GH_`), `service_settings.environment_without_settings` and
+  `fenced_service.service_environment`. **(settings)** for the prefix; use one helper.
+- Two mechanisms start the real service with TLS setup fenced: `local_services.SERVICE_LAUNCHER`
+  (replaces `setup_ssl_cert`) and `fenced_service` (a failing `mkcert` on `PATH`). Choose one.
+- `Clock` is defined in `test_compute_routes.py:55` and `test_compute_store.py:41`.
+- `anyio_backend` is defined in two files. The `anyio` pytest plugin is available. Fifteen files
+  wrap coroutines in `asyncio.run`. Move `anyio_backend` to `conftest.py` and write async tests.
+- `_state_files` is defined in `test_compute_listeners.py:262` and the integration tests.
+- `key_material.write_raw_crypt4gh_public_key` writes the PEM text inline, although
+  `crypt4gh_test_data` has the constants.
+
+### Clean code in tests
+
+- Tests that branch on their parameter: `test_passphrase_check.py:120-131, 140-156` and
+  `test_openbao_failure_stops_compute_before_tls_setup`. Split them, or use `pytest.param` with a
+  setup callable. `test_deleted_record_or_unavailable_openbao_...` checks two cases.
+- `test_passphrase_check.py:62-95` lists the corruption names twice. Parametrize over the dict.
+  `_record_made_with` is used before it is defined.
+- `test_openbao_client.py` dispatches calls by string with `getattr`, which mypy cannot check.
+  Use lambdas. Keep each case id next to its case with `pytest.param(..., id=...)`.
+
+### Coverage gaps (in-process measurement)
+
+- `passphrase_check.py:39-40`: OpenBao unavailable during the first write. No test.
+- `crypt.py:117-118`: unexpected exit status from material inspection. No test.
+- `compute_server.py:139, 191-192`: probably covered only by subprocess tests.
+- Four `test_passphrase_sources` tests fail only under `coverage run`, with `PermissionError` on
+  the deliberately unreadable `.env`. The normal suite passes them. Not a code fault.
