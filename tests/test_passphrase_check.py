@@ -5,7 +5,7 @@ runner, so that a wrong passphrase is detected by the Crypt4GH library, not by a
 """
 
 import asyncio
-from typing import Annotated, Any
+from typing import Annotated, Any, Callable
 
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
 from crypt4gh_recryptor_service.openbao import OpenBaoUnavailable, OpenBaoUncertainWrite
@@ -60,45 +60,52 @@ def test_wrong_passphrase_stops_startup_and_changes_nothing(
     assert kv.latest(CHECK_RECORD_PATH) == record and kv.writes == 1
 
 
-def _corruptions(record: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
-    return {
-        'mismatched key pair': record | {
+def _record_made_with(passphrase: str) -> dict[str, Any]:
+    other = InMemoryKv()
+    asyncio.run(check_compute_passphrase(other, passphrase))
+    return other.latest(CHECK_RECORD_PATH)
+
+
+Record = dict[str, Any]
+# Each corruption makes an invalid record from a valid record and a record that has an
+# unencrypted private key.
+CORRUPTIONS: dict[str, Callable[[Record, Record], Record]] = {
+    'mismatched key pair':
+        lambda record, other: record | {
             'public_key': other['public_key']
         },
-        'unencrypted private key': other,
-        'unsupported schema': record | {
+    'unencrypted private key':
+        lambda record, other: other,
+    'unsupported schema':
+        lambda record, other: record | {
             'schema_version': 2
         },
-        'unknown field': record | {
+    'unknown field':
+        lambda record, other: record | {
             'extra': True
         },
-        'missing private key': {
+    'missing private key':
+        lambda record, other: {
             key: value for key, value in record.items() if key != 'private_key'
         },
-        'private key is not text': record | {
+    'private key is not text':
+        lambda record, other: record | {
             'private_key': 7
         },
-        'damaged private key': record | {
+    'damaged private key':
+        lambda record, other: record | {
             'private_key': record['private_key'][:60]
         },
-    }
+}
 
 
-@pytest.mark.parametrize('corruption',
-                         [
-                             'mismatched key pair',
-                             'unencrypted private key',
-                             'unsupported schema',
-                             'unknown field',
-                             'missing private key',
-                             'private key is not text',
-                             'damaged private key'
-                         ])
-def test_invalid_record_stops_startup_and_is_not_replaced(kv: Annotated[InMemoryKv, pytest.fixture],
-                                                          corruption: str) -> None:
+@pytest.mark.parametrize('corrupt', CORRUPTIONS.values(), ids=CORRUPTIONS)
+def test_invalid_record_stops_startup_and_is_not_replaced(
+        kv: Annotated[InMemoryKv, pytest.fixture], corrupt: Callable[[Record, Record],
+                                                                     Record]) -> None:
     _check(kv)
-    record = kv.latest(CHECK_RECORD_PATH)
-    kv.replace_latest(CHECK_RECORD_PATH, _corruptions(record, _record_made_with(''))[corruption])
+    kv.replace_latest(CHECK_RECORD_PATH,
+                      corrupt(kv.latest(CHECK_RECORD_PATH), _record_made_with('')))
     writes = kv.writes
 
     _failure(kv)
@@ -106,16 +113,23 @@ def test_invalid_record_stops_startup_and_is_not_replaced(kv: Annotated[InMemory
     assert kv.writes == writes
 
 
-def test_deleted_record_or_unavailable_openbao_stops_startup_without_a_new_record(
+def test_deleted_record_stops_startup_without_a_new_record(
         kv: Annotated[InMemoryKv, pytest.fixture]) -> None:
     _check(kv)
     kv.delete_latest(CHECK_RECORD_PATH)
-    writes = kv.writes
 
     _failure(kv)
+
+    assert kv.writes == 1
+
+
+def test_unavailable_openbao_stops_startup_without_a_new_record(
+        kv: Annotated[InMemoryKv, pytest.fixture]) -> None:
+    _check(kv)
     kv.unavailable = True
+
     assert 'OpenBao' in _failure(kv)
-    assert kv.writes == writes
+    assert kv.writes == 1
 
 
 def test_record_in_the_stored_format_of_schema_version_1_is_accepted(
@@ -143,40 +157,46 @@ def test_unavailable_openbao_during_the_first_write_stops_startup(
     assert kv.writes == 0
 
 
-@pytest.mark.parametrize('moment', ['before_commit', 'after_commit'])
-def test_uncertain_first_write_is_resolved_by_reading_again(kv: Annotated[InMemoryKv,
-                                                                          pytest.fixture],
-                                                            moment: str) -> None:
-    kv.fail_next_write(moment, OpenBaoUncertainWrite)
+def test_uncertain_first_write_that_committed_is_found_by_reading_again(
+        kv: Annotated[InMemoryKv, pytest.fixture]) -> None:
+    kv.fail_next_write('after_commit', OpenBaoUncertainWrite)
 
-    if moment == 'after_commit':
-        _check(kv)
-        assert kv.writes == 1
-    else:
-        _failure(kv)
-        assert kv.writes == 0
+    _check(kv)
+
+    assert kv.writes == 1
 
 
-def _record_made_with(passphrase: str) -> dict[str, Any]:
-    other = InMemoryKv()
-    asyncio.run(check_compute_passphrase(other, passphrase))
-    return other.latest(CHECK_RECORD_PATH)
+def test_uncertain_first_write_that_did_not_commit_stops_startup(
+        kv: Annotated[InMemoryKv, pytest.fixture]) -> None:
+    kv.fail_next_write('before_commit', OpenBaoUncertainWrite)
+
+    _failure(kv)
+
+    assert kv.writes == 0
 
 
-@pytest.mark.parametrize('winner', [PASSPHRASE, OTHER_PASSPHRASE])
-def test_record_created_by_another_process_is_checked_not_replaced(kv: Annotated[InMemoryKv,
-                                                                                 pytest.fixture],
-                                                                   winner: str) -> None:
-    competing = _record_made_with(winner)
-
-    def other_process_commits_first(path: str) -> None:
+def _another_process_commits_first(kv: InMemoryKv, competing: Record) -> None:
+    def commit_first(path: str) -> None:
         kv.before_write = lambda path: None
         kv.commit(path, competing, 0)
 
-    kv.before_write = other_process_commits_first
+    kv.before_write = commit_first
 
-    if winner == PASSPHRASE:
-        _check(kv)
-    else:
-        assert 'does not unlock' in _failure(kv)
+
+def test_matching_record_created_by_another_process_is_accepted_not_replaced(
+        kv: Annotated[InMemoryKv, pytest.fixture]) -> None:
+    competing = _record_made_with(PASSPHRASE)
+    _another_process_commits_first(kv, competing)
+
+    _check(kv)
+
+    assert kv.writes == 1 and kv.latest(CHECK_RECORD_PATH) == competing
+
+
+def test_other_record_created_by_another_process_stops_startup_and_is_not_replaced(
+        kv: Annotated[InMemoryKv, pytest.fixture]) -> None:
+    competing = _record_made_with(OTHER_PASSPHRASE)
+    _another_process_commits_first(kv, competing)
+
+    assert 'does not unlock' in _failure(kv)
     assert kv.writes == 1 and kv.latest(CHECK_RECORD_PATH) == competing

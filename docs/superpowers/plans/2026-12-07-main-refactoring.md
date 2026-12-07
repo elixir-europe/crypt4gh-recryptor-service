@@ -316,8 +316,15 @@ The user approved this plan and the recommendations of all five open questions o
   `test_tls_leaf_key.py` keeps its own stand-in: it calls `setup_ssl_cert` in the test process
   and needs the files that mkcert makes. `/usr/bin/mkcert` exists here; after the runs,
   `~/.local/share/mkcert` still does not exist. Suite: 708 passed; real-OpenBao suite: 15 passed.
-- Remaining: `MockOpenBao` replies from the KV models, `anyio_backend` and async tests, and the
-  clean-code items.
+- Part 5, clean code: in `test_passphrase_check.py`, the corruptions are one dict of functions
+  (each name once), `_record_made_with` comes before its first use, and the tests that branched
+  on their parameter are split: deleted record and unavailable OpenBao (one test became two),
+  committed and not committed uncertain write, matching and other competing record.
+  `test_openbao_failure_stops_compute_before_tls_setup` takes a setup function with each case.
+  `test_openbao_client.py` passes calls as functions (`_read`, `_write` and lambdas), not as
+  method names for `getattr`, and each case id is next to its case. Suite: 709 passed (one test
+  more, from the split).
+- Remaining: `MockOpenBao` replies from the KV models, and `anyio_backend` with async tests.
 
 ## Progress
 

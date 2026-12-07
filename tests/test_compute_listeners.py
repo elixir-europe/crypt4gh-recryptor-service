@@ -16,7 +16,7 @@ import signal
 import socket
 import subprocess
 import time
-from typing import Annotated, cast, Iterator, NamedTuple
+from typing import Annotated, Callable, cast, Iterator, NamedTuple
 
 from crypt4gh_recryptor_service import compute_server
 from crypt4gh_recryptor_service.config import ComputeSettings, environment_name, ServerMode
@@ -860,20 +860,35 @@ def test_first_startup_creates_the_passphrase_check_record(
     assert compute_listeners.request_compute_key().status_code == 200
 
 
-@pytest.mark.parametrize('failure', ['unreachable', 'wrong passphrase'])
+def _close_openbao(openbao: MockOpenBao) -> None:
+    openbao.close()
+
+
+def _record_an_earlier_passphrase(openbao: MockOpenBao) -> None:
+    asyncio.run(check_compute_passphrase(openbao.kv, 'non-secret-earlier-passphrase'))
+
+
+@pytest.mark.parametrize('break_openbao, expected',
+                         [
+                             pytest.param(
+                                 _close_openbao,
+                                 'Unable to read the Keycloak client secret from OpenBao',
+                                 id='unreachable'),
+                             pytest.param(
+                                 _record_an_earlier_passphrase,
+                                 'does not unlock the passphrase check record',
+                                 id='wrong passphrase'),
+                         ])
 def test_openbao_failure_stops_compute_before_tls_setup(tmp_path: Annotated[Path, pytest.fixture],
                                                         settings_env: Annotated[dict[str, str],
                                                                                 pytest.fixture],
                                                         mock_openbao: Annotated[MockOpenBao,
                                                                                 pytest.fixture],
-                                                        failure: str) -> None:
+                                                        break_openbao: Callable[[MockOpenBao],
+                                                                                None],
+                                                        expected: str) -> None:
     # The real command, without settings files or certificates.
-    if failure == 'unreachable':
-        mock_openbao.close()
-        expected = 'Unable to read the Keycloak client secret from OpenBao'
-    else:
-        asyncio.run(check_compute_passphrase(mock_openbao.kv, 'non-secret-earlier-passphrase'))
-        expected = 'does not unlock the passphrase check record'
+    break_openbao(mock_openbao)
 
     exit_code, output = run_service_command('compute', tmp_path, settings_env)
 
