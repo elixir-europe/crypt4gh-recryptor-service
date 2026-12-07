@@ -190,7 +190,8 @@ CORRUPTIONS = ('unsupported schema',
                'missing current pair field',
                'current pair without pairs',
                'upper-case pair id',
-               'expiration as a number')
+               'expiration as a number',
+               'expiration as numeric text')
 
 
 def _without(record: dict[str, Any], name: str) -> dict[str, Any]:
@@ -291,6 +292,14 @@ def _corruptions(user_key: str, record: dict[str, Any]) -> dict[str, dict[str, A
                 'pairs': {
                     pair_id: pair | {
                         'expiration': 1765000000
+                    }
+                }
+            },  # A Unix time as text, which is not ISO 8601.
+        'expiration as numeric text':
+            record | {
+                'pairs': {
+                    pair_id: pair | {
+                        'expiration': '1765000000'
                     }
                 }
             },

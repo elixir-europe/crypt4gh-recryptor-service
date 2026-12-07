@@ -86,10 +86,12 @@ def _private_key_text(value: str) -> str:
 
 
 def _iso_text(value: object) -> object:
-    # A stored date is ISO 8601 text. A number is not a date here.
-    if not isinstance(value, (str, datetime)):
+    """Parse a stored date as ISO 8601 text only. A number, also as text, is not a date here."""
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
         raise ValueError('Not ISO 8601 text')
-    return value
+    return datetime.fromisoformat(value)
 
 
 CanonicalPublicKey = Annotated[str, AfterValidator(_canonical)]
