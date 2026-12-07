@@ -678,7 +678,7 @@ def test_user_command_generates_the_user_keypair_after_consent(
         assert _recrypted_session_keys(response,
                                        mock_compute_key_info_endpoint.private_key) == [session_key]
     finally:
-        stop_process_group(process)
+        session.stop()
         session.close()
 
 

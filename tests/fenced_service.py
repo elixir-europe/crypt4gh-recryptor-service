@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import signal
 import subprocess
 import sys
 import termios
@@ -109,6 +110,28 @@ class TerminalSession:
             if time.monotonic() > deadline:
                 raise AssertionError(f'the command waited for input:\n{self.output}')
         return self.process.wait(timeout=10)
+
+    def stop(self, timeout: float = 10) -> int:
+        """Send SIGTERM to the command's process group and return the exit status.
+
+        Output is read while the command stops. A command that writes to a full terminal buffer
+        blocks and cannot stop, and macOS terminal buffers are small. If the command does not
+        stop in time, it is killed and the test fails with its output.
+        """
+        if self.process.poll() is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + timeout
+        while self.process.poll() is None:
+            if time.monotonic() > deadline:
+                self.process.kill()
+                self.process.wait()
+                raise AssertionError(f'the command did not stop after SIGTERM:\n{self.output}')
+            if not self._read(0.2):
+                time.sleep(0.05)
+        return self.process.returncode
 
     def close(self) -> None:
         if self.process.poll() is None:
