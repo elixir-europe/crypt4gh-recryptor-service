@@ -32,14 +32,15 @@ def _reject_yaml_passphrase(path: Path) -> None:
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         # A parse error can quote the line that holds the passphrase.
         raise LegacySecretError(
-            f'Cannot read the configuration file {path}. Correct it, then start again.') from None
+            f'Cannot read the configuration file {path.resolve()}. Correct it, then start '
+            f'again.') from None
     if isinstance(config, dict) and LEGACY_SETTING in config:
         raise LegacySecretError(
-            f'The configuration file {path} contains the setting {LEGACY_SETTING}. The service '
-            f'no longer reads the passphrase from this file. Remove the setting from the file, '
-            f'then supply the same passphrase in a different way. {UNATTENDED_SOURCES_GUIDANCE} '
-            f'A key made with the earlier default passphrase still needs that value, which is '
-            f'the value of the setting that you remove.')
+            f'The configuration file {path.resolve()} contains the setting {LEGACY_SETTING}. The '
+            f'service no longer reads the passphrase from this file. Remove the setting from the '
+            f'file, then supply the same passphrase in a different way. '
+            f'{UNATTENDED_SOURCES_GUIDANCE} A key made with the earlier default passphrase still '
+            f'needs that value, which is the value of the setting that you remove.')
 
 
 def _reject_dotenv_passphrase(path: Path) -> None:

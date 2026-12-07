@@ -93,10 +93,19 @@ class Settings(BaseSettings):
     dev_mode: bool = False
 
     def __init__(self, **kwargs: Any) -> None:
+        # A passphrase stored where earlier versions read it would otherwise fail the load with
+        # a validation error that does not say which file to change. legacy_secrets imports this
+        # module, so import it here.
+        from crypt4gh_recryptor_service.legacy_secrets import reject_legacy_passphrases
+        reject_legacy_passphrases(kwargs.get('server_mode', type(self)._default_server_mode()))
         super().__init__(**kwargs)
         self._environ_vars = dict(self._pending_environ_vars)
         self._overridden_by_environ_vars = {}
         self._override_by_environ_vars()
+
+    @classmethod
+    def _default_server_mode(cls) -> ServerMode:
+        return ServerMode(cls.model_fields['server_mode'].default)
 
     def _override_by_environ_vars(self) -> None:
         for key, val in self._environ_vars.items():

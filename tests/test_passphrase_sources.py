@@ -15,7 +15,6 @@ from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
                                                    PassphraseSource,
                                                    PassphraseSourceError,
                                                    require_compute_passphrase)
-from pydantic import ValidationError
 import pytest
 import yaml
 
@@ -290,19 +289,23 @@ SETTINGS_CLASSES = {ServerMode.USER: UserSettings, ServerMode.COMPUTE: ComputeSe
 
 @pytest.mark.parametrize('stored_in', ['yaml', 'dotenv'])
 @pytest.mark.parametrize('mode', MODES)
-def test_settings_load_with_a_stored_passphrase_fails_without_revealing_it(
+def test_settings_load_with_a_stored_passphrase_names_the_file_without_revealing_it(
         tmp_path: Annotated[Path, pytest.fixture], mode: ServerMode, stored_in: str) -> None:
-    # Code that loads settings before the legacy check, such as an import of the user app.
+    # Code that loads settings directly, such as an import of the user app, must give the same
+    # guidance as the commands, not a validation error that does not name the file.
     if stored_in == 'yaml':
-        _write_yaml(tmp_path, mode, {'private_key_passphrase': SECRET})
+        stored = _write_yaml(tmp_path, mode, {'private_key_passphrase': SECRET})
     else:
-        (tmp_path / '.env').write_text(f'{PASSPHRASE_VARIABLE}={SECRET}\n')
+        stored = tmp_path / '.env'
+        stored.write_text(f'{PASSPHRASE_VARIABLE}={SECRET}\n')
 
-    # The error type depends on the source; only its message matters here.
-    with pytest.raises((ValidationError, AttributeError)) as excinfo:
+    with pytest.raises(LegacySecretError) as excinfo:
         SETTINGS_CLASSES[mode]()
 
-    assert SECRET not in str(excinfo.value)
+    message = str(excinfo.value)
+    assert str(stored.resolve()) in message
+    assert 'Remove' in message
+    assert SECRET not in message
 
 
 # The real commands
