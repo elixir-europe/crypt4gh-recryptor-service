@@ -112,10 +112,10 @@ openbao:
 | `keycloak.issuer` | required | Issuer URL of the Keycloak realm, HTTPS |
 | `keycloak.client_id` | required | Public Keycloak client for sign-in |
 | `keycloak.callback_url` | `https://localhost:61357/auth/callback` | Registered redirect URI |
-| `keycloak.ca_path` | none (system CAs) | CA bundle for verifying Keycloak |
+| `keycloak.ca_path` | none (OS trust store) | CA bundle for verifying Keycloak |
 | `compute.host` | `localhost` | Host of the compute service's public listener |
 | `compute.port` | `61358` | Port of the compute service's public listener |
-| `compute.ca_path` | none (system CAs) | CA bundle for verifying the compute service |
+| `compute.ca_path` | none (OS trust store) | CA bundle for verifying the compute service |
 
 ### Compute mode settings
 
@@ -131,7 +131,7 @@ openbao:
 | `keys.lifetime_secs` | `604800` (7 days) | Lifetime of a compute key pair |
 | `keys.min_remaining_secs` | `86400` (1 day) | A pair with less remaining lifetime is renewed |
 | `keycloak.introspection_url` | required | HTTPS token introspection endpoint, without credentials in the URL |
-| `keycloak.ca_path` | none (system CAs) | CA bundle for verifying Keycloak |
+| `keycloak.ca_path` | none (OS trust store) | CA bundle for verifying Keycloak |
 | `keycloak.issuer` | required | Required `iss` claim of accepted tokens |
 | `keycloak.audience` | required | Required `aud` claim of accepted tokens |
 | `keycloak.client_id` | required | Client used to authenticate to the introspection endpoint |
@@ -139,13 +139,24 @@ openbao:
 | `pulsar.port` | required | Port of the internal listener |
 | `pulsar.client_certificate_path` | required | PEM file with the single, non-CA client certificate Pulsar uses |
 | `openbao.address` | required | HTTPS address of OpenBao, without credentials in the URL |
-| `openbao.ca_path` | none (system CAs) | CA bundle for verifying OpenBao |
+| `openbao.ca_path` | none (OS trust store) | CA bundle for verifying OpenBao |
 | `openbao.token_path` | required | File that contains the service's OpenBao token |
 | `openbao.mount` | required | Path of the KV version 2 secrets engine |
 | `openbao.path_prefix` | required | Path inside the mount for this deployment, for example `recryptor` |
 
 `openbao.mount` and `openbao.path_prefix` contain only letters, digits, `_`, `-` and `/` between
 path segments.
+
+### Trusted certificates
+
+The service verifies the certificate and host name of every server that it connects to: Keycloak,
+the compute service and OpenBao. Each of these has a `ca_path` setting:
+
+- Without `ca_path`, the service trusts the operating system's trust store, as the browser does:
+  the Keychain on macOS, the certificate store on Windows and the system CA bundle on Linux. This
+  includes CAs that your organisation added, and the `mkcert` CA after `mkcert -install`.
+- With `ca_path`, the service trusts only the CA certificates in that file. Use it to trust less
+  than the whole trust store, or a CA that is not in it.
 
 ### Secrets
 
@@ -226,7 +237,8 @@ callback is `https://localhost:61357/auth/callback`. You can omit `keycloak.call
 the listener and registered URI match this default. Otherwise, set it to the registered URI for
 the listener. The callback must use HTTPS, match the registered URI exactly, and use the path
 `/auth/callback` or `/auth/callback/`. The optional `keycloak.ca_path` and `compute.ca_path`
-settings name CA bundle files; without them, the service uses system CAs.
+settings name CA bundle files; without them, the service uses the operating system's trust store
+(see [Trusted certificates](#trusted-certificates)).
 
 `crypt4gh-recryptor-service user`
 
@@ -471,7 +483,8 @@ responses, keys, headers or passphrases.
 #### TLS and audit
 
 Compute always verifies the OpenBao server certificate and host name. Use `openbao.ca_path` when the
-OpenBao certificate is not issued by a system CA. Protect the OpenBao TLS private key.
+OpenBao certificate is not issued by a CA in the operating system's trust store, or to trust only
+that CA. Protect the OpenBao TLS private key.
 
 Turn on an OpenBao audit device and send its output to protected storage. Audit entries show the
 paths that compute reads and writes, which lets a reader connect requests for one user key (see

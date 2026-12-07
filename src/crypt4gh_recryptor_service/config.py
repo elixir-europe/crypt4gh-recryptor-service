@@ -48,6 +48,7 @@ from pydantic import (AfterValidator,
                       ValidationInfo)
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
+import truststore
 import yaml
 
 VERSION = '0.2.0'
@@ -107,7 +108,15 @@ def validate_allowed_origins(origins: list[str]) -> list[str]:
 
 
 def _tls_context(ca_path: Path | None) -> ssl.SSLContext:
-    return ssl.create_default_context(cafile=str(ca_path) if ca_path else None)
+    """Trust only the CA file if one is set; otherwise the operating system's trust store.
+
+    The trust store is the one the browser uses: the Keychain on macOS, the certificate store on
+    Windows and the system CA bundle on Linux. It includes CAs that an organisation or
+    `mkcert -install` added.
+    """
+    if ca_path is None:
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    return ssl.create_default_context(cafile=str(ca_path))
 
 
 # Sections
