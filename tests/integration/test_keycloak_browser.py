@@ -51,6 +51,39 @@ PASSWORD = 'test-password'
 GALAXY_ORIGIN = 'https://galaxy.example.org'
 PASSPHRASE_VARIABLE = 'C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE'
 
+# A realm import that defines clientScopes gets none of Keycloak's built-in scopes, so define
+# basic here. Since Keycloak 25 it adds the sub claim, which compute requires.
+BASIC_SCOPE = {
+    'name':
+        'basic',
+    'protocol':
+        'openid-connect',
+    'protocolMappers': [{
+        'name': 'sub',
+        'protocol': 'openid-connect',
+        'protocolMapper': 'oidc-sub-mapper',
+        'config': {
+            'access.token.claim': 'true', 'introspection.token.claim': 'true'
+        },
+    }],
+}
+COMPUTE_AUDIENCE_SCOPE = {
+    'name':
+        'compute-audience',
+    'protocol':
+        'openid-connect',
+    'protocolMappers': [{
+        'name': 'compute-audience',
+        'protocol': 'openid-connect',
+        'protocolMapper': 'oidc-audience-mapper',
+        'config': {
+            'included.client.audience': COMPUTE_CLIENT,
+            'access.token.claim': 'true',
+            'id.token.claim': 'false',
+        },
+    }],
+}
+
 
 def realm_import(callback: str) -> dict:
     return {
@@ -71,22 +104,7 @@ def realm_import(callback: str) -> dict:
                 'type': 'password', 'value': PASSWORD, 'temporary': False
             }]
         }],
-        'clientScopes': [{
-            'name':
-                'compute-audience',
-            'protocol':
-                'openid-connect',
-            'protocolMappers': [{
-                'name': 'compute-audience',
-                'protocol': 'openid-connect',
-                'protocolMapper': 'oidc-audience-mapper',
-                'config': {
-                    'included.client.audience': COMPUTE_CLIENT,
-                    'access.token.claim': 'true',
-                    'id.token.claim': 'false'
-                }
-            }],
-        }],
+        'clientScopes': [BASIC_SCOPE, COMPUTE_AUDIENCE_SCOPE],
         'clients': [
             {
                 'clientId':
@@ -105,7 +123,7 @@ def realm_import(callback: str) -> dict:
                     'pkce.code.challenge.method': 'S256'
                 },
                 'defaultClientScopes': [
-                    'web-origins', 'profile', 'email', 'roles', 'compute-audience'
+                    'basic', 'web-origins', 'profile', 'email', 'roles', 'compute-audience'
                 ]
             },
             {

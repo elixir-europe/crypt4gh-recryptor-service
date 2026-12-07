@@ -250,6 +250,12 @@ Set each as an environment variable prefixed with `C4GH_RECRYPTOR_` (e.g.
 Do not put the private key passphrase in `.env` or in `c4gh_config.yml`.
 Prefer the environment or `.env` for `keycloak_client_secret`. `use_https` must remain `true`.
 
+Compute accepts an access token only if token introspection reports its `sub` claim and an `aud`
+claim that contains `keycloak_audience`. In Keycloak 25 and later, the `sub` claim comes from the
+`basic` client scope. If you set the default client scopes of the user-mode client yourself, include
+`basic`, together with a scope that adds the compute audience. A realm import that defines its own
+client scopes does not get the built-in `basic` scope; define it with a subject (`sub`) mapper.
+
 ### Pulsar credential and job isolation risk
 
 The internal listener authenticates a holder of the pinned certificate's private key, not a
