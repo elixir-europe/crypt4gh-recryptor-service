@@ -300,6 +300,17 @@ def test_malformed_header_is_422(client: Annotated[ComputeClients, pytest.fixtur
     assert recryptions == []
 
 
+@pytest.mark.parametrize('route', ['/recrypt_header_to_job_key', '/recrypt_header_to_user_key'])
+def test_validation_error_does_not_repeat_the_header(client: Annotated[ComputeClients,
+                                                                       pytest.fixture],
+                                                     route: str) -> None:
+    # The key pair ID is missing. FastAPI's default 422 body repeats the whole request body.
+    response = client.post(route, json={'crypt4gh_header': VALID_HEADER})
+
+    assert response.status_code == 422
+    assert VALID_HEADER not in response.text
+
+
 @pytest.mark.parametrize('header', NON_STRICT_HEADERS.values(), ids=NON_STRICT_HEADERS)
 @pytest.mark.parametrize('route', ['/recrypt_header_to_job_key', '/recrypt_header_to_user_key'])
 def test_header_that_is_not_strict_base64_is_422(client: Annotated[ComputeClients, pytest.fixture],

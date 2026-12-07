@@ -11,7 +11,7 @@ from typing import Annotated, Callable
 from urllib.parse import urlencode, urlsplit
 import webbrowser
 
-from crypt4gh_recryptor_service.app import configure_user_cors, report_malformed_headers
+from crypt4gh_recryptor_service.app import configure_user_cors, handle_validation_errors
 from crypt4gh_recryptor_service.config import UserKeycloakSettings, UserSettings
 from crypt4gh_recryptor_service.user import router
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -121,7 +121,7 @@ def create_service(settings: UserSettings, passphrase: str | None) -> UserServic
     app.state.private_key_passphrase = passphrase
     app.state.settings = settings
     configure_user_cors(app, settings.allowed_origins)
-    report_malformed_headers(app)
+    handle_validation_errors(app)
     app.include_router(router)
 
     @app.get(urlsplit(settings.keycloak.callback_url).path)

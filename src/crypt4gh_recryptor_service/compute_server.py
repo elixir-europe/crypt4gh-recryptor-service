@@ -6,7 +6,7 @@ from functools import partial
 import ssl
 from typing import Any, AsyncIterator, Callable
 
-from crypt4gh_recryptor_service.app import create_app, report_malformed_headers
+from crypt4gh_recryptor_service.app import create_app, handle_validation_errors
 from crypt4gh_recryptor_service.compute import ComputeKeys, internal_router, public_router
 from crypt4gh_recryptor_service.compute_auth import KeycloakIntrospector
 from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
@@ -70,7 +70,7 @@ def public_app(keys: ComputeKeys,
 def internal_app(keys: ComputeKeys) -> FastAPI:
     """The internal (Pulsar) listener's app."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan(keys))
-    report_malformed_headers(app)
+    handle_validation_errors(app)
     app.include_router(internal_router)
     return app
 
