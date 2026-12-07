@@ -7,7 +7,6 @@ production OpenBao client. Neither establishes real OpenBao semantics: see
 tests/integration/test_openbao_compute.py for CAS, durability, TLS, authentication and policy.
 """
 
-from crypt4gh_recryptor_service.openbao import CAS_MISMATCH
 from crypt4gh_recryptor_service.secret_sources import KEYCLOAK_SECRET_PATH
 from collections.abc import Callable
 import copy
@@ -16,7 +15,13 @@ from email.message import Message
 import json
 from typing import Any
 
-from crypt4gh_recryptor_service.openbao import (OpenBaoConflict,
+from crypt4gh_recryptor_service.openbao import (CAS_MISMATCH,
+                                                KvReadResponse,
+                                                KvRecord,
+                                                KvVersion,
+                                                KvWriteRequest,
+                                                KvWriteResponse,
+                                                OpenBaoConflict,
                                                 OpenBaoUnavailable,
                                                 OpenBaoUncertainWrite,
                                                 VersionedData)
@@ -117,28 +122,24 @@ class MockOpenBao(HttpsTestServer):
             return 200, json.dumps({'data': {'current_version': len(record.versions)}}).encode()
         if record.latest_deleted:
             return 404, json.dumps({'data': {'data': None}}).encode()
-        return 200, json.dumps({
-            'data': {
-                'data': record.versions[-1], 'metadata': {
-                    'version': len(record.versions)
-                }
-            }
-        }).encode()
+        latest = KvRecord(
+            data=record.versions[-1], metadata=KvVersion(version=len(record.versions)))
+        return 200, KvReadResponse(data=latest).model_dump_json().encode()
 
     def handle_post(self, path: str, headers: Message, body: bytes) -> tuple[int, bytes] | None:
         refusal = self._refusal(headers)
         if refusal:
             return refusal
         _, record_path = self._split(path)
-        request = json.loads(body)
+        request = KvWriteRequest.model_validate_json(body)
         try:
-            version = self.kv.commit(record_path, request['data'], request['options']['cas'])
+            version = self.kv.commit(record_path, request.data, request.options.cas)
         except OpenBaoConflict:
             return 400, json.dumps({'errors': [f'{CAS_MISMATCH} the current version']}).encode()
         if self.drop_next_write_response:
             self.drop_next_write_response = False
             return None
-        return 200, json.dumps({'data': {'version': version}}).encode()
+        return 200, KvWriteResponse(data=KvVersion(version=version)).model_dump_json().encode()
 
     def _refusal(self, headers: Message) -> tuple[int, bytes] | None:
         if self.sealed:

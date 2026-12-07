@@ -36,23 +36,23 @@ class VersionedData:
     data: dict[str, Any]
 
 
-class _KvVersion(BaseModel):
+class KvVersion(BaseModel):
     version: StrictInt
 
 
-class _KvRecord(BaseModel):
+class KvRecord(BaseModel):
     data: dict[str, Any]
-    metadata: _KvVersion
+    metadata: KvVersion
 
 
 class KvReadResponse(BaseModel):
     """The part of a KV v2 read response that the service uses. Other fields are ignored."""
-    data: _KvRecord
+    data: KvRecord
 
 
 class KvWriteResponse(BaseModel):
     """The part of a KV v2 write response that the service uses. Other fields are ignored."""
-    data: _KvVersion
+    data: KvVersion
 
 
 class _CheckAndSet(BaseModel):

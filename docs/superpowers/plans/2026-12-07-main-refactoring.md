@@ -324,7 +324,11 @@ The user approved this plan and the recommendations of all five open questions o
   `test_openbao_client.py` passes calls as functions (`_read`, `_write` and lambdas), not as
   method names for `getattr`, and each case id is next to its case. Suite: 709 passed (one test
   more, from the split).
-- Remaining: `MockOpenBao` replies from the KV models, and `anyio_backend` with async tests.
+- Part 6: `MockOpenBao` builds its read and write replies with `KvReadResponse` and
+  `KvWriteResponse`, and reads write requests with `KvWriteRequest`. For this, `KvRecord` and
+  `KvVersion` in `openbao.py` are public. `test_openbao_client.py` keeps literal JSON as the
+  independent check. Suite: 709 passed.
+- Remaining: `anyio_backend` with async tests.
 
 ## Progress
 
