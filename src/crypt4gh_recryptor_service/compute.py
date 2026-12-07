@@ -41,9 +41,13 @@ class ComputeKeys:
                                                                self.passphrase)
 
 
+# The name of the compute keys in the lifespan state of each compute listener.
+COMPUTE_KEYS_STATE = 'compute_keys'
+
+
 def get_compute_keys(request: Request) -> ComputeKeys:
     """Request dependency: the compute keys that the listener's lifespan provides."""
-    return request.state.compute_keys
+    return getattr(request.state, COMPUTE_KEYS_STATE)
 
 
 @public_router.get('/info')

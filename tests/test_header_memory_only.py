@@ -40,13 +40,13 @@ import httpx
 from nacl.public import PrivateKey
 import pytest
 
+from compute_harness import in_process_apps, in_process_transport, KEY_POLICY
 from crypt4gh_test_data import (encode_header,
                                 MALFORMED_HEADER_DETAIL,
                                 public_key_from_pem,
                                 public_key_pem,
                                 readable_session_keys,
                                 sealed_header)
-from compute_harness import in_process_apps, in_process_transport, KEY_POLICY
 from openbao_double import InMemoryKv
 from service_settings import make_key_directories, user_settings
 

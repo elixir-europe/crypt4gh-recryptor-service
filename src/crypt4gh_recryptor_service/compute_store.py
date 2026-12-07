@@ -64,7 +64,11 @@ def record_locator(user_public_key: str) -> str:
 
 def claim_record_path(user_public_key: str) -> str:
     """The OpenBao KV path of the claim record of a canonical user public key."""
-    return f'{CLAIMS_PATH}/{record_locator(user_public_key)}'
+    return _claim_path(record_locator(user_public_key))
+
+
+def _claim_path(locator: str) -> str:
+    return f'{CLAIMS_PATH}/{locator}'
 
 
 def _canonical(value: str) -> str:
@@ -245,7 +249,7 @@ class ComputeStore:
     async def resolve(self, key_id: str) -> IssuedKey:
         """Resolve an issued ID that still meets the minimum remaining lifetime."""
         locator, pair_id = self._policy.parse_key_id(key_id)
-        stored = await self._read(f'{CLAIMS_PATH}/{locator}')
+        stored = await self._read(_claim_path(locator))
         if stored is None:
             raise UnknownComputeKey
         record = ClaimRecord.from_data(stored.data, locator)

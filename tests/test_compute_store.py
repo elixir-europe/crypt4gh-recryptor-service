@@ -6,18 +6,18 @@ tests those against a real server. Key material is real Crypt4GH material.
 """
 
 import base64
-import hashlib
 from datetime import datetime, timedelta, timezone
+import hashlib
 from typing import Annotated, Any
 
-from crypt4gh_recryptor_service.compute_store import (Claimant,
+from crypt4gh_recryptor_service.compute_store import (claim_record_path,
+                                                      Claimant,
                                                       ClaimConflict,
                                                       ComputeStore,
                                                       ComputeStoreUnavailable,
                                                       ExpiredComputeKey,
                                                       KeyPolicy,
                                                       MAX_ISSUE_ATTEMPTS,
-                                                      claim_record_path,
                                                       record_locator,
                                                       UnknownComputeKey)
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
@@ -26,8 +26,8 @@ from crypt4gh_recryptor_service.openbao import OpenBaoUnavailable
 from nacl.public import PrivateKey
 import pytest
 
-from crypt4gh_test_data import public_key_pem
 from compute_harness import Clock
+from crypt4gh_test_data import public_key_pem
 from openbao_double import InMemoryKv
 
 OWNER = Claimant(issuer='https://realm.test', subject='user-a')

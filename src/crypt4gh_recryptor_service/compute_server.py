@@ -7,7 +7,10 @@ import ssl
 from typing import Any, AsyncIterator, Callable
 
 from crypt4gh_recryptor_service.app import create_app, handle_validation_errors
-from crypt4gh_recryptor_service.compute import ComputeKeys, internal_router, public_router
+from crypt4gh_recryptor_service.compute import (COMPUTE_KEYS_STATE,
+                                                ComputeKeys,
+                                                internal_router,
+                                                public_router)
 from crypt4gh_recryptor_service.compute_auth import KeycloakIntrospector
 from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
 from crypt4gh_recryptor_service.config import ComputeSettings
@@ -49,7 +52,7 @@ def _lifespan(keys: ComputeKeys,
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[dict]:
         async with AsyncExitStack() as stack:
-            state: dict[str, object] = {'compute_keys': keys}
+            state: dict[str, object] = {COMPUTE_KEYS_STATE: keys}
             if connect_introspector is not None:
                 state['keycloak_introspector'] = await stack.enter_async_context(
                     connect_introspector())
@@ -58,10 +61,8 @@ def _lifespan(keys: ComputeKeys,
     return lifespan
 
 
-def public_app(keys: ComputeKeys,
-               connect_introspector: ConnectIntrospector | None = None) -> FastAPI:
-    """The public listener's app. Without an introspector, require_compute_token must be
-    overridden."""
+def public_app(keys: ComputeKeys, connect_introspector: ConnectIntrospector) -> FastAPI:
+    """The public listener's app. Its token checks use the introspector."""
     app = create_app(lifespan=_lifespan(keys, connect_introspector))
     app.include_router(public_router)
     return app

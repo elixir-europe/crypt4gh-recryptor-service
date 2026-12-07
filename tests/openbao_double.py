@@ -7,7 +7,6 @@ production OpenBao client. Neither establishes real OpenBao semantics: see
 tests/integration/test_openbao_compute.py for CAS, durability, TLS, authentication and policy.
 """
 
-from crypt4gh_recryptor_service.secret_sources import KEYCLOAK_SECRET_PATH
 from collections.abc import Callable
 import copy
 from dataclasses import dataclass, field
@@ -25,6 +24,7 @@ from crypt4gh_recryptor_service.openbao import (CAS_MISMATCH,
                                                 OpenBaoUnavailable,
                                                 OpenBaoUncertainWrite,
                                                 VersionedData)
+from crypt4gh_recryptor_service.secret_sources import KEYCLOAK_SECRET_PATH
 
 from local_services import HttpsTestServer
 from tls_certificates import TlsMaterial

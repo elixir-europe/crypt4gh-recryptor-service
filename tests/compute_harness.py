@@ -7,7 +7,7 @@ on a running Keycloak instance.
 
 import base64
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 import json
@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote_plus
 
 from crypt4gh_recryptor_service import compute_server
-from crypt4gh_recryptor_service.compute import ComputeKeys
+from crypt4gh_recryptor_service.compute import COMPUTE_KEYS_STATE, ComputeKeys
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service.compute_store import KeyPolicy
 from crypt4gh_recryptor_service.config import ComputeSettings
@@ -52,7 +52,8 @@ class Clock:
 def in_process_apps(keys: ComputeKeys, identity: object) -> tuple[FastAPI, FastAPI]:
     """The production public and internal compute apps, without Keycloak: every public request
     has the given identity. Authentication is tested with the listeners."""
-    public = compute_server.public_app(keys)
+    # The token check is overridden, so the public app gets no introspector.
+    public = compute_server.public_app(keys, lambda: nullcontext())
     public.dependency_overrides[require_compute_token] = lambda: identity
     return public, compute_server.internal_app(keys)
 
@@ -63,7 +64,7 @@ def in_process_transport(app: FastAPI, keys: ComputeKeys) -> httpx.ASGITransport
     ASGITransport does not run the app's lifespan, so each request gets the lifespan state here.
     """
     async def with_state(scope: Any, receive: Any, send: Any) -> None:
-        await app(scope | {'state': {'compute_keys': keys}}, receive, send)
+        await app(scope | {'state': {COMPUTE_KEYS_STATE: keys}}, receive, send)
 
     return httpx.ASGITransport(app=with_state)
 

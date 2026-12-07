@@ -10,11 +10,12 @@ import asyncio
 import os
 from pathlib import Path
 import sys
-from typing import Annotated
+from typing import Annotated, Callable
 
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair_material,
                                               crypt4gh_recrypt_header_with_key_material,
-                                              CryptCommandError)
+                                              CryptCommandError,
+                                              UnusableComputeKey)
 from crypt4gh_recryptor_service.key_text import canonical_public_key, KeypairMaterial
 from crypt4gh_recryptor_service.secret_sources import passphrase_variables
 from fastapi import HTTPException
@@ -108,23 +109,31 @@ async def test_header_for_another_pair_is_a_recryption_error(
     assert error.value.status_code == 422
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize('damage', ['wrong passphrase', 'mismatched public key'])
-async def test_unusable_stored_keypair_fails_closed_as_server_error(
-        generated: Annotated[KeypairMaterial, pytest.fixture], damage: str) -> None:
-    in_header = sealed_header(public_key_from_pem(generated.public_key), os.urandom(32))
-    keypair, passphrase = _keypair(generated), MARKER
-    if damage == 'wrong passphrase':
-        passphrase = 'another-passphrase'
-    else:
-        keypair = KeypairMaterial(
-            public_key=public_key_pem(PrivateKey.generate()), private_key=keypair.private_key)
+def _wrong_passphrase(keypair: KeypairMaterial) -> tuple[KeypairMaterial, str]:
+    return keypair, 'another-passphrase'
 
-    with pytest.raises(RuntimeError) as error:
+
+def _mismatched_public_key(keypair: KeypairMaterial) -> tuple[KeypairMaterial, str]:
+    other_public_key = public_key_pem(PrivateKey.generate())
+    return KeypairMaterial(public_key=other_public_key, private_key=keypair.private_key), MARKER
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('damage',
+                         [
+                             pytest.param(_wrong_passphrase, id='wrong passphrase'),
+                             pytest.param(_mismatched_public_key, id='mismatched public key'),
+                         ])
+async def test_unusable_stored_keypair_fails_closed_as_server_error(
+        generated: Annotated[KeypairMaterial, pytest.fixture],
+        damage: Callable[[KeypairMaterial], tuple[KeypairMaterial, str]]) -> None:
+    in_header = sealed_header(public_key_from_pem(generated.public_key), os.urandom(32))
+    keypair, passphrase = damage(_keypair(generated))
+
+    with pytest.raises(UnusableComputeKey) as error:
         await crypt4gh_recrypt_header_with_key_material(
             in_header, keypair, public_key_pem(PrivateKey.generate()), passphrase=passphrase)
 
-    assert not isinstance(error.value, HTTPException)
     assert generated.private_key not in str(error.value)
 
 

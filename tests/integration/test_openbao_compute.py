@@ -21,8 +21,8 @@ import threading
 import time
 from typing import Annotated, cast, Iterator, NamedTuple
 
-from crypt4gh_recryptor_service.compute_store import claim_record_path, record_locator
 from crypt4gh_recryptor_service.compute_server import compute_servers, ComputeStartupError
+from crypt4gh_recryptor_service.compute_store import claim_record_path, record_locator
 from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
 from crypt4gh_recryptor_service.passphrase_check import CHECK_RECORD_PATH
 from crypt4gh_recryptor_service.secret_sources import passphrase_variable

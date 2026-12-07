@@ -17,8 +17,8 @@ from crypt4gh_recryptor_service.crypt_runner import (DECRYPTION_KEY_UNUSABLE,
                                                      RunnerInput)
 from crypt4gh_recryptor_service.key_text import KeypairMaterial
 from crypt4gh_recryptor_service.keypair_status import KeypairStatus
-from crypt4gh_recryptor_service.secret_sources import passphrase_variables
 from crypt4gh_recryptor_service.models import MALFORMED_HEADER_DETAIL
+from crypt4gh_recryptor_service.secret_sources import passphrase_variables
 from fastapi import HTTPException
 
 # C4GH_LOG names a logging configuration that the library applies during key generation;

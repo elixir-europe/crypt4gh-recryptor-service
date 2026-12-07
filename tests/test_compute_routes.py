@@ -15,10 +15,10 @@ from types import SimpleNamespace
 from typing import Annotated, Any, Iterator, NamedTuple, NoReturn
 
 import crypt4gh.keys
-import crypt4gh_recryptor_service.compute as compute_module
 from crypt4gh_recryptor_service import compute_server
 from crypt4gh_recryptor_service.compute import ComputeKeys
-from crypt4gh_recryptor_service.compute_store import (Claimant, ComputeStore, claim_record_path)
+import crypt4gh_recryptor_service.compute as compute_module
+from crypt4gh_recryptor_service.compute_store import claim_record_path, Claimant, ComputeStore
 from crypt4gh_recryptor_service.config import ServerMode, setup_files, VERSION
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair_material
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
@@ -30,6 +30,7 @@ import httpx
 from nacl.public import PrivateKey
 import pytest
 
+from compute_harness import Clock, in_process_apps, in_process_transport, KEY_POLICY
 from crypt4gh_test_data import (encode_header,
                                 header_for,
                                 MALFORMED_HEADER_DETAIL,
@@ -37,7 +38,6 @@ from crypt4gh_test_data import (encode_header,
                                 public_key_from_pem,
                                 public_key_pem,
                                 session_keys)
-from compute_harness import Clock, in_process_apps, in_process_transport, KEY_POLICY
 from observation import file_contents
 from openbao_double import InMemoryKv
 

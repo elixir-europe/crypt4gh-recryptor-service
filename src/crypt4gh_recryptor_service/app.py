@@ -8,8 +8,8 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from starlette.responses import Response
 from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import Response
 from starlette.types import Lifespan
 
 
