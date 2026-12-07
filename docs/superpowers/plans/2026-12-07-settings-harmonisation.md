@@ -261,10 +261,22 @@ the directories with the `make_key_directories` helper.
 Refactor checkpoint: the default key path constants had one use each and are now the field
 defaults. The default suite and flake8 pass.
 
+### Slice 5
+
+The README has a new "Configuration" section: the working directory, the sources and their
+priority, the environment names, the strict names, the YAML file with an example, the complete
+setting tables of both modes, and the secret sources. The passphrase, user mode, compute mode and
+OpenBao sections use the new names. The migration section about earlier passphrase storage is
+removed. `docs/tls-and-mkcert.md` no longer says that HTTPS can be off.
+
+Verification: a script checked that every `C4GH_RECRYPTOR_` name and every `section.field` name
+in the README and the TLS note is declared, that each mode's table lists exactly the fields of its
+model, and that the YAML example equals the file that setup writes for compute mode.
+
 ## Progress
 
 - [x] 1. `/info`
 - [x] 2. Settings models, sources, strict names and the YAML file
 - [x] 3. Secrets module
 - [x] 4. User key files
-- [ ] 5. Documentation
+- [x] 5. Documentation

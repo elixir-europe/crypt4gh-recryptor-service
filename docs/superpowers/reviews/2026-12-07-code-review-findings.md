@@ -5,6 +5,10 @@ decided to do the [settings harmonisation](../specs/2026-12-07-settings-harmonis
 first and to return to the other findings after it. Items marked **(settings)** are part of that
 design. Do not do them again in the later refactoring.
 
+**Settings harmonisation result:** the items marked **(settings)** are done on the
+`code-quality-review` branch, in commits `b403781` to the commit that marks them done here. Each
+item below says if a part of it remains.
+
 **Scope:** All code on `main` at `75d6d22`, including tests. The review focused on refactoring,
 DRY, clean code, descriptive names, test coverage, Python types and pydantic models at API
 boundaries. Line numbers refer to `75d6d22`.
@@ -17,7 +21,7 @@ boundaries. Line numbers refer to `75d6d22`.
 - `crypt4gh_header` becomes a model type with strict base64 decoding. The current 422 response
   `{"detail": "Malformed or undecryptable crypt4gh_header"}` stays.
 - `/info` returns `name`, `version` and `mode`, where `mode` is `user` or `compute`, through an
-  `InfoResponse` model. **(settings)**
+  `InfoResponse` model. **(settings) Done.**
 
 ## 1. Pydantic models at boundaries
 
@@ -33,8 +37,8 @@ boundaries. Line numbers refer to `75d6d22`.
 | Compute key conflict response (`exchange.py:21-32`, `compute.py:219`) | The literal `'key_claim_conflict'` in two modules, and nested `try` blocks that parse `detail`. | A shared `ClaimConflictDetail` model and constant. Parse the error body with the model. |
 | API header field (`models.py`) | `header: str` with `min_length=1` in five models. The routes decode base64 leniently (`crypt.py:34-38`). | A shared `Crypt4ghHeader` annotated type with strict base64 decoding. An exception handler keeps today's 422 body for this field. |
 | Shared API fields (`models.py`) | `crypt4gh_compute_keypair_id` repeated three times. `ComputeKeyInfo` uses `Union[datetime, str]` and a validator that converts to `str`. | Annotated field types used once each. Hold `datetime` and serialize it with `to_iso`. |
-| `/info` (`app.py:48-49`) | Returns a dict with `'mode': settings.dev_mode`. | **(settings)** `InfoResponse` with `name`, `version` and `mode` (`user` or `compute`). |
-| Settings and component configs (`config.py`, `compute_server.py:31-35, 137-165`, the `*Config` models) | Raw `str` settings with `''` defaults, and component models with aliases. | **(settings)** |
+| `/info` (`app.py:48-49`) | Returns a dict with `'mode': settings.dev_mode`. | **(settings) Done.** `InfoResponse` with `name`, `version` and `mode` (`user` or `compute`). |
+| Settings and component configs (`config.py`, `compute_server.py:31-35, 137-165`, the `*Config` models) | Raw `str` settings with `''` defaults, and component models with aliases. | **(settings) Done:** nested section models replace the settings classes and the `*Config` models. |
 
 ## 2. Module structure and layering
 
@@ -69,15 +73,17 @@ boundaries. Line numbers refer to `75d6d22`.
   (`do_recrypt_stream` and `serialize`). Extract it.
 - `main.py`: `_serve_compute` and `_serve_user` repeat "echo, then exit 1" instead of `_fail`.
   `_setup_and_run` uses `get_settings` and two `cast` calls. Separate `_run_user()` and
-  `_run_compute()` functions remove the `Union` and the casts. **(settings)** for the settings
-  part.
+  `_run_compute()` functions remove the `Union` and the casts. **(settings) Done:** the `user` and
+  `compute` commands load their own settings; all failures go through `_fail`.
 - `user.py:15` and `:64` change the global `app` from `app.py` at import time, and line 15 loads
   the user settings at import time. `user_server` builds its own app. Remove the import-time side
-  effects.
+  effects. **Done in settings slice 2:** `user.py` has no module-level app, and `app.py` has no
+  global `app`.
 - `user_server.UserAuthConfig.https_url` duplicates `compute_auth.HttpsUrlWithoutCredentials`.
   `optional_ca` duplicates `OptionalFilePath`. `_tls_context` (`user_server.py:129`) duplicates
   `KeycloakConfig.tls_context` and `OpenBaoConfig.tls_context`. Share one type and one helper.
-  **(settings)** for the config models.
+  **(settings) Done:** `settings_types.py` holds the shared types, and the sections share one TLS
+  context helper.
 - `util.run_in_subprocess` uses `shell=True` with paths and the host in an f-string
   (`cert.py:41-50`). Use argument lists.
 
@@ -93,7 +99,7 @@ boundaries. Line numbers refer to `75d6d22`.
   the lock file.
 - The `verbose` parameters of `crypt4gh_recrypt_header` and `crypt4gh_generate_keypair` are never
   used.
-- `dev_mode`: **(settings)**
+- `dev_mode`: **(settings) Done:** removed.
 - `decryption_passphrase=None` default in `crypt4gh_recrypt_header_with_key_material` is never
   used.
 
@@ -104,7 +110,7 @@ boundaries. Line numbers refer to `75d6d22`.
   `_key_info_fields(issued)` helper. mypy is not in the project environment. Consider adding it
   to the dev dependencies and to the checks.
 - mypy also reports `config.py:125`: the return type of `settings_customise_sources` does not
-  match the supertype. **(settings)**
+  match the supertype. **(settings) Done:** the method is gone.
 - `passphrase: str | None` in the compute routes (`compute.py:72, 88, 113`). Compute refuses an
   empty passphrase, so the type is `str`.
 - `crypt4gh_recrypt_header_with_key_material` and `crypt4gh_generate_keypair_material` raise bare
@@ -140,7 +146,8 @@ boundaries. Line numbers refer to `75d6d22`.
   `compute_harness`.
 - `serving_compute` (`compute_harness.py:232`) repeats `compute_server.serve` only to collect the
   servers.
-- `service_settings.SETTINGS_ENV_PREFIX` repeats `config.ENV_PREFIX`. **(settings)**
+- `service_settings.SETTINGS_ENV_PREFIX` repeats `config.ENV_PREFIX`. **(settings) Done:** the
+  helpers build names from the models.
 - `MockOpenBao` can build replies from the new KV response models. `test_openbao_client.py` keeps
   literal JSON as an independent check.
 
@@ -151,7 +158,11 @@ boundaries. Line numbers refer to `75d6d22`.
 - The environment is cleaned in four ways with two prefixes: `clean_environment` in
   `test_passphrase_sources.py:35` (`C4GH_RECRYPTOR_`) and `test_user_key_startup.py:45`
   (`C4GH_`), `service_settings.environment_without_settings` and
-  `fenced_service.service_environment`. **(settings)** for the prefix; use one helper.
+  `fenced_service.service_environment`. **(settings)** for the prefix; use one helper. The
+  prefix part is done: the test session removes `C4GH_RECRYPTOR_*` variables at start, and
+  `service_settings.is_settings_variable` uses `config.ENV_PREFIX`. Remaining: the
+  `clean_environment` fixtures in `test_passphrase_sources.py`, `test_settings.py` and
+  `test_user_key_startup.py` still spell a prefix, and there is no single helper.
 - Two mechanisms start the real service with TLS setup fenced: `local_services.SERVICE_LAUNCHER`
   (replaces `setup_ssl_cert`) and `fenced_service` (a failing `mkcert` on `PATH`). Choose one.
 - `Clock` is defined in `test_compute_routes.py:55` and `test_compute_store.py:41`.

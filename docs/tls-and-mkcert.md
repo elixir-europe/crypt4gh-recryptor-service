@@ -4,7 +4,7 @@ This note records the current TLS setup, its risks and possible future alternati
 
 ## Current behavior
 
-When HTTPS is enabled, the service currently runs `mkcert -install`. It creates a leaf certificate and private key if either file is missing, then sets both file modes to `0600`. The user-side Uvicorn configuration receives their paths. The leaf certificate is normally public; its private key is secret. Automatic trust installation and the behavior when one file is missing have not been redesigned.
+Both modes always use HTTPS. At each start, after its passphrase, key and OpenBao checks, the service runs `mkcert -install`. It creates a leaf certificate and private key at the `tls.cert_path` and `tls.key_path` settings if either file is missing, then sets both file modes to `0600`. The Uvicorn listeners receive their paths. The leaf certificate is normally public; its private key is secret. Automatic trust installation and the behavior when one file is missing have not been redesigned.
 
 The [mkcert documentation](https://github.com/FiloSottile/mkcert) says its local CA files normally live in the user's application-data directory. `mkcert -CAROOT` reports the location, and the `CAROOT` environment variable selects another location. The CA may be shared with other tools: do not silently move, delete or replace it. Upstream describes mkcert as a development tool and warns that its CA signing key is highly sensitive.
 
