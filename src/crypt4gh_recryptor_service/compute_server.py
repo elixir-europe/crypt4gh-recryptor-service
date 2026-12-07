@@ -10,7 +10,7 @@ from crypt4gh_recryptor_service.app import create_app, report_malformed_headers
 from crypt4gh_recryptor_service.compute import ComputeKeys, internal_router, public_router
 from crypt4gh_recryptor_service.compute_auth import KeycloakIntrospector
 from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
-from crypt4gh_recryptor_service.config import ComputeKeycloakSettings, ComputeSettings
+from crypt4gh_recryptor_service.config import ComputeSettings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair_material
 from crypt4gh_recryptor_service.openbao import OpenBaoKv, OpenBaoUnavailable
 from crypt4gh_recryptor_service.passphrase_check import (check_compute_passphrase,
@@ -58,15 +58,17 @@ def _lifespan(keys: ComputeKeys,
     return lifespan
 
 
-def _public_app(keycloak: ComputeKeycloakSettings, client_secret: SecretStr,
-                keys: ComputeKeys) -> FastAPI:
-    app = create_app(
-        lifespan=_lifespan(keys, partial(KeycloakIntrospector.connect, keycloak, client_secret)))
+def public_app(keys: ComputeKeys,
+               connect_introspector: ConnectIntrospector | None = None) -> FastAPI:
+    """The public listener's app. Without an introspector, require_compute_token must be
+    overridden."""
+    app = create_app(lifespan=_lifespan(keys, connect_introspector))
     app.include_router(public_router)
     return app
 
 
-def _internal_app(keys: ComputeKeys) -> FastAPI:
+def internal_app(keys: ComputeKeys) -> FastAPI:
+    """The internal (Pulsar) listener's app."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan(keys))
     report_malformed_headers(app)
     app.include_router(internal_router)
@@ -89,13 +91,16 @@ def _server(app: FastAPI, settings: ComputeSettings, host: str, port: int,
 def _public_server(settings: ComputeSettings, client_secret: SecretStr,
                    keys: ComputeKeys) -> uvicorn.Server:
     return _server(
-        _public_app(settings.keycloak, client_secret, keys), settings, settings.host, settings.port)
+        public_app(keys, partial(KeycloakIntrospector.connect, settings.keycloak, client_secret)),
+        settings,
+        settings.host,
+        settings.port)
 
 
 def _internal_server(settings: ComputeSettings, keys: ComputeKeys) -> uvicorn.Server:
     """The Pulsar listener: it accepts only the pinned client certificate."""
     return _server(
-        _internal_app(keys),
+        internal_app(keys),
         settings,
         settings.pulsar.host,
         settings.pulsar.port,

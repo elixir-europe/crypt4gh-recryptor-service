@@ -6,7 +6,7 @@ route behaviour. Tests that replace the Crypt4GH command say so.
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from functools import partial
 import os
 from pathlib import Path
@@ -16,21 +16,15 @@ from typing import Annotated, Any, Iterator, NamedTuple, NoReturn
 
 import crypt4gh.keys
 import crypt4gh_recryptor_service.compute as compute_module
-from crypt4gh_recryptor_service.app import report_malformed_headers
-from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service import compute_server
 from crypt4gh_recryptor_service.compute import ComputeKeys
-from crypt4gh_recryptor_service.compute_store import (Claimant,
-                                                      ComputeStore,
-                                                      KeyPolicy,
-                                                      claim_record_path)
+from crypt4gh_recryptor_service.compute_store import (Claimant, ComputeStore, claim_record_path)
 from crypt4gh_recryptor_service.config import ServerMode, setup_files, VERSION
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair_material
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
 from crypt4gh_recryptor_service.key_text import KeypairMaterial
 from crypt4gh_recryptor_service.secret_sources import (passphrase_variable,
                                                        require_compute_passphrase)
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import httpx
 from nacl.public import PrivateKey
@@ -43,6 +37,7 @@ from crypt4gh_test_data import (encode_header,
                                 public_key_from_pem,
                                 public_key_pem,
                                 session_keys)
+from compute_harness import Clock, in_process_apps, in_process_transport, KEY_POLICY
 from openbao_double import InMemoryKv
 
 VALID_HEADER_BYTES = b'header-bytes'
@@ -50,15 +45,6 @@ RECRYPTED_HEADER_BYTES = b'rewritten-header'
 VALID_HEADER = encode_header(VALID_HEADER_BYTES)
 RECRYPTED_HEADER = encode_header(RECRYPTED_HEADER_BYTES)
 PASSPHRASE = 'non-secret-test-passphrase'
-POLICY = KeyPolicy('cnk:', lifetime=timedelta(days=7), minimum_remaining=timedelta(seconds=60))
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = datetime.now(timezone.utc).replace(microsecond=0)
-
-    def __call__(self) -> datetime:
-        return self.now
 
 
 class ComputeClients(NamedTuple):
@@ -67,6 +53,7 @@ class ComputeClients(NamedTuple):
     kv: InMemoryKv
     clock: Clock
     working_dir: Path
+    keys: ComputeKeys
 
     def post(self, path: str, **kwargs: Any) -> httpx.Response:
         client = self.public if path == '/get_compute_key_info' else self.internal
@@ -89,20 +76,14 @@ def client(tmp_path: Annotated[Path, pytest.fixture],
     monkeypatch.chdir(tmp_path)
     working_dir = setup_files(ServerMode.COMPUTE)
     kv, clock = InMemoryKv(), Clock()
-    store = ComputeStore(kv, POLICY, _generate_in_process, clock)
+    store = ComputeStore(kv, KEY_POLICY, _generate_in_process, clock)
 
-    public_app, internal_app = FastAPI(), FastAPI()
-    public_app.include_router(compute_module.public_router)
-    report_malformed_headers(internal_app)
-    internal_app.include_router(compute_module.internal_router)
-    for app in (public_app, internal_app):
-        app.dependency_overrides[
-            compute_module.get_compute_keys] = lambda: ComputeKeys(store, PASSPHRASE)
-    public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(
-        iss='https://realm.test', sub='user-a')
+    keys = ComputeKeys(store, PASSPHRASE)
+    public_app, internal_app = in_process_apps(
+        keys, SimpleNamespace(iss='https://realm.test', sub='user-a'))
 
     with TestClient(public_app) as public, TestClient(internal_app) as internal:
-        yield ComputeClients(public, internal, kv, clock, working_dir)
+        yield ComputeClients(public, internal, kv, clock, working_dir, keys)
 
 
 @pytest.fixture
@@ -154,13 +135,13 @@ def _user_request(key_id: str, header: str = VALID_HEADER) -> dict:
 
 def test_internal_app_recrypts_without_a_passphrase_in_its_state() -> None:
     # The passphrase comes with the compute keys, not from the application state.
-    keys = ComputeKeys(ComputeStore(InMemoryKv(), POLICY, _generate_in_process), PASSPHRASE)
+    keys = ComputeKeys(ComputeStore(InMemoryKv(), KEY_POLICY, _generate_in_process), PASSPHRASE)
     user_key = PrivateKey.generate()
     issued = asyncio.run(
         keys.store.issue(
             public_key_pem(user_key), Claimant(issuer='https://issuer.test', subject='user')))
     session_key = os.urandom(32)
-    app = compute_server._internal_app(keys)
+    app = compute_server.internal_app(keys)
 
     assert not hasattr(app.state, 'private_key_passphrase')
     with TestClient(app) as test_client:
@@ -383,7 +364,7 @@ def test_accepted_recryption_finishes_with_its_pair_while_the_old_id_expires_and
             return RECRYPTED_HEADER_BYTES
 
         monkeypatch.setattr(compute_module, 'crypt4gh_recrypt_header_with_key_material', hold)
-        transport = httpx.ASGITransport(app=client.internal.app)
+        transport = in_process_transport(client.internal.app, client.keys)
         async with httpx.AsyncClient(transport=transport, base_url='http://test') as internal:
             in_flight = asyncio.create_task(
                 internal.post('/recrypt_header_to_user_key', json=_user_request(old_id)))
@@ -426,7 +407,7 @@ def test_failed_or_cancelled_job_recryption_leaves_no_file(
         monkeypatch.setattr(compute_module,
                             'crypt4gh_recrypt_header_with_key_material',
                             failing_command)
-        transport = httpx.ASGITransport(app=client.internal.app)
+        transport = in_process_transport(client.internal.app, client.keys)
         async with httpx.AsyncClient(transport=transport, base_url='http://test') as async_client:
             task = asyncio.create_task(
                 async_client.post(
@@ -474,7 +455,7 @@ def test_cancelling_real_runner_stops_the_child(
             return process
 
         monkeypatch.setattr(asyncio, 'create_subprocess_exec', launch_child)
-        transport = httpx.ASGITransport(app=client.internal.app)
+        transport = in_process_transport(client.internal.app, client.keys)
         async with httpx.AsyncClient(transport=transport, base_url='http://test') as async_client:
             task = asyncio.create_task(
                 async_client.post(
@@ -538,7 +519,7 @@ def test_real_compute_keys_work_with_an_unattended_passphrase_source(
         passphrase_file.write_text(secret + '\n')
     passphrase = require_compute_passphrase(passphrase_file).value
     store = ComputeStore(client.kv,
-                         POLICY,
+                         KEY_POLICY,
                          partial(crypt4gh_generate_keypair_material, passphrase, 'test'),
                          client.clock)
     for test_client in (client.public, client.internal):

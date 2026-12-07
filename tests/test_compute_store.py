@@ -27,24 +27,18 @@ from nacl.public import PrivateKey
 import pytest
 
 from crypt4gh_test_data import public_key_pem
+from compute_harness import Clock
 from openbao_double import InMemoryKv
 
 OWNER = Claimant(issuer='https://realm.test', subject='user-a')
-POLICY = KeyPolicy('cnk:', lifetime=timedelta(hours=2), minimum_remaining=timedelta(seconds=60))
 START = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+# A short lifetime, which the expected dates and rotations below are based on.
+POLICY = KeyPolicy('cnk:', lifetime=timedelta(hours=2), minimum_remaining=timedelta(seconds=60))
 
 
 @pytest.fixture
 def anyio_backend() -> str:
     return 'asyncio'
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = START
-
-    def __call__(self) -> datetime:
-        return self.now
 
 
 class Generator:
@@ -66,7 +60,7 @@ def kv() -> InMemoryKv:
 
 @pytest.fixture
 def clock() -> Clock:
-    return Clock()
+    return Clock(START)
 
 
 @pytest.fixture

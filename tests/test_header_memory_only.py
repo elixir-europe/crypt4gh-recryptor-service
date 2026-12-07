@@ -18,7 +18,6 @@ the child creates and removes between the two snapshots, files elsewhere, swap o
 import asyncio
 import base64
 from dataclasses import dataclass
-from datetime import timedelta
 from functools import partial
 import logging
 import os
@@ -29,15 +28,13 @@ from typing import Annotated, Any, Iterator
 
 import crypt4gh.keys
 from crypt4gh_recryptor_service import user
-import crypt4gh_recryptor_service.compute as compute_module
-from crypt4gh_recryptor_service.compute_auth import require_compute_token
-from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
+from crypt4gh_recryptor_service.compute import ComputeKeys
+from crypt4gh_recryptor_service.compute_store import ComputeStore
 from crypt4gh_recryptor_service.config import ServerMode, setup_files
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair,
                                               crypt4gh_generate_keypair_material)
 from crypt4gh_recryptor_service.secret_sources import configured_passphrase, passphrase_variable
 from crypt4gh_recryptor_service.user_server import create_service
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import httpx
 from nacl.public import PrivateKey
@@ -49,6 +46,7 @@ from crypt4gh_test_data import (encode_header,
                                 public_key_pem,
                                 readable_session_keys,
                                 sealed_header)
+from compute_harness import in_process_apps, in_process_transport, KEY_POLICY
 from openbao_double import InMemoryKv
 from service_settings import make_key_directories, user_settings
 
@@ -186,9 +184,10 @@ def startup_passphrase(exposure: Annotated[ExposureMonitor, pytest.fixture]) -> 
 
 
 class ComputeService:
-    def __init__(self, public: TestClient, internal: TestClient) -> None:
+    def __init__(self, public: TestClient, internal: TestClient, keys: ComputeKeys) -> None:
         self.public = public
         self.internal = internal
+        self.keys = keys
 
     def issue_key(self, user_key: PrivateKey) -> IssuedKey:
         response = self.public.post(
@@ -224,21 +223,15 @@ class ComputeService:
 def compute(exposure: Annotated[ExposureMonitor, pytest.fixture],
             startup_passphrase: Annotated[str, pytest.fixture]) -> Iterator[ComputeService]:
     setup_files(ServerMode.COMPUTE)
-    store = ComputeStore(
-        InMemoryKv(),
-        KeyPolicy('cnk:', lifetime=timedelta(days=7), minimum_remaining=timedelta(seconds=60)),
-        partial(crypt4gh_generate_keypair_material, startup_passphrase, 'test'))
-    keys = compute_module.ComputeKeys(store, startup_passphrase)
-    public_app, internal_app = FastAPI(), FastAPI()
-    public_app.include_router(compute_module.public_router)
-    internal_app.include_router(compute_module.internal_router)
-    for app in (public_app, internal_app):
-        app.dependency_overrides[compute_module.get_compute_keys] = lambda: keys
+    store = ComputeStore(InMemoryKv(),
+                         KEY_POLICY,
+                         partial(crypt4gh_generate_keypair_material, startup_passphrase, 'test'))
     # Authentication is covered in test_compute_auth; this module covers header handling.
-    public_app.dependency_overrides[require_compute_token] = lambda: SimpleNamespace(
-        iss='https://realm.test', sub='user-a')
+    keys = ComputeKeys(store, startup_passphrase)
+    public_app, internal_app = in_process_apps(
+        keys, SimpleNamespace(iss='https://realm.test', sub='user-a'))
     with TestClient(public_app) as public, TestClient(internal_app) as internal:
-        yield ComputeService(public, internal)
+        yield ComputeService(public, internal, keys)
 
 
 @dataclass(frozen=True)
@@ -357,7 +350,7 @@ def test_overlapping_recryptions_return_each_job_its_own_header(
     ]
 
     async def recrypt_concurrently() -> list[httpx.Response]:
-        transport = httpx.ASGITransport(app=compute.internal.app)
+        transport = in_process_transport(compute.internal.app, compute.keys)
         async with httpx.AsyncClient(transport=transport, base_url='http://test') as client:
             posts = [client.post('/recrypt_header_to_job_key', json=body) for body in requests]
             return await asyncio.gather(*posts)

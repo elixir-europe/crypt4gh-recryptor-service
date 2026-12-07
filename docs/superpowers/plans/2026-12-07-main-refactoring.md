@@ -291,9 +291,16 @@ The user approved this plan and the recommendations of all five open questions o
   copy of the locator format, and a new test pins `claim_record_path` to it. `openbao_double`
   takes `KEYCLOAK_SECRET_PATH` and `CAS_MISMATCH` from production. Suite: 708 passed;
   real-OpenBao suite: 15 passed.
-- Remaining: one `KeyPolicy` and production app factories in the tests, `MockOpenBao` replies
-  from the KV models, the duplicates (`_observe_exec`, `Clock`, `_state_files`, environment
-  clean-up), the TLS fence choice, `anyio_backend` and async tests, and the clean-code items.
+- Part 2, production wiring: `compute_server.public_app(keys, connect_introspector=None)` and
+  `internal_app(keys)` are the app factories. `compute_harness.in_process_apps` builds both for
+  in-process tests and sets the identity; `KEY_POLICY` and one `Clock` are in the harness.
+  `in_process_transport` gives the lifespan state to requests through `httpx.ASGITransport`,
+  which does not run the lifespan. `test_compute_store.py` keeps its own 2-hour policy, because
+  its expected dates and rotations depend on it. `serving_compute` already used
+  `compute_servers` and `serve_until_either_stops`; it stays. Suite: 708 passed.
+- Remaining: `MockOpenBao` replies from the KV models, the duplicates (`_observe_exec`,
+  `_state_files`, environment clean-up), the TLS fence choice, `anyio_backend` and async tests,
+  and the clean-code items.
 
 ## Progress
 

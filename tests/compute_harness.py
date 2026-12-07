@@ -1,4 +1,5 @@
-"""Run the production compute listeners in a test thread, with a controlled Keycloak server.
+"""Run the production compute listeners in a test thread, with a controlled Keycloak server,
+or build the production compute apps for in-process tests.
 
 The Keycloak server is a local HTTPS test double because the ordinary suite must not depend
 on a running Keycloak instance.
@@ -7,13 +8,19 @@ on a running Keycloak instance.
 import base64
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 import json
 import time
+from typing import Any
 from urllib.parse import parse_qs, quote_plus
 
 from crypt4gh_recryptor_service import compute_server
+from crypt4gh_recryptor_service.compute import ComputeKeys
+from crypt4gh_recryptor_service.compute_auth import require_compute_token
+from crypt4gh_recryptor_service.compute_store import KeyPolicy
 from crypt4gh_recryptor_service.config import ComputeSettings
+from fastapi import FastAPI
 import httpx
 from nacl.public import PrivateKey
 import uvicorn
@@ -29,6 +36,36 @@ CLIENT_SECRET = 'non-secret-test-client-secret'
 PASSPHRASE = 'non-secret-test-passphrase'
 ISSUER = 'https://realm.test'
 AUDIENCE = 'compute-service'
+
+KEY_POLICY = KeyPolicy('cnk:', lifetime=timedelta(days=7), minimum_remaining=timedelta(seconds=60))
+
+
+class Clock:
+    """A clock that the test sets. The store reads it."""
+    def __init__(self, start: datetime | None = None) -> None:
+        self.now = start or datetime.now(timezone.utc).replace(microsecond=0)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def in_process_apps(keys: ComputeKeys, identity: object) -> tuple[FastAPI, FastAPI]:
+    """The production public and internal compute apps, without Keycloak: every public request
+    has the given identity. Authentication is tested with the listeners."""
+    public = compute_server.public_app(keys)
+    public.dependency_overrides[require_compute_token] = lambda: identity
+    return public, compute_server.internal_app(keys)
+
+
+def in_process_transport(app: FastAPI, keys: ComputeKeys) -> httpx.ASGITransport:
+    """An in-process transport for concurrent requests to a compute app.
+
+    ASGITransport does not run the app's lifespan, so each request gets the lifespan state here.
+    """
+    async def with_state(scope: Any, receive: Any, send: Any) -> None:
+        await app(scope | {'state': {'compute_keys': keys}}, receive, send)
+
+    return httpx.ASGITransport(app=with_state)
 
 
 class MockKeycloakTokenIntrospection(HttpsTestServer):
