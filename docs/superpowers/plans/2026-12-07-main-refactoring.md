@@ -1,0 +1,171 @@
+# Main refactoring plan
+
+**Source:** the open items of the
+[code review findings](../reviews/2026-12-07-code-review-findings.md). The user decided to take
+all findings. The settings items are done and are not in this plan.
+
+**Branch and worktree:** `main-refactoring` in
+`repos/crypt4gh-recryptor-service/work/main-refactoring`, based on `main` at `7cc2007`.
+
+## Goal
+
+Make the code easier to read and to change, without a change to the HTTP API, the stored record
+format or the settings. Each boundary that reads data from outside the process uses a pydantic
+model. Each concept has one definition and one name. The tests use the production wiring.
+
+## Constraints
+
+- The HTTP paths, field names and status codes stay. The 422 body
+  `{"detail": "Malformed or undecryptable crypt4gh_header"}` stays.
+- The stored OpenBao records stay readable: the claim record and the passphrase check record keep
+  their JSON format and `schema_version` 1. A test reads a record in the current format.
+- No secret, passphrase or key material appears in a message, a log line or a model `repr`.
+- Tests never run the real `mkcert`. A test that starts the real service fences TLS setup.
+- Each slice ends with a full suite run, flake8, mypy (no new errors) and a commit.
+
+## Testing approach
+
+Most items change structure only. For these, the existing tests are the safety net: run them
+green before and after, and record a refactor checkpoint in the slice notes.
+
+These items change behaviour and get a failing test first (red, then green):
+
+- `crypt4gh_header` is decoded strictly (slice 4). An input that the lenient decoder accepted but
+  strict base64 refuses now gets the 422 response.
+- User-mode recryption writes no file and creates no `headers` directory (slice 3).
+- The compute routes get the passphrase from the store, not from `app.state` (slice 5). The test:
+  an app without a passphrase in its state still recrypts.
+
+These items add tests for code that has none now:
+
+- OpenBao is unavailable during the first write of the passphrase check record.
+- Key material inspection returns an unexpected exit status.
+
+## Slices
+
+### 1. Layering and names
+
+- Move `KeyValueStore` and `VersionedData` to `openbao.py`.
+- Add `key_text.py` with the key types and the Crypt4GH PEM framing. The store, the private key
+  check and the runner use it. The test copies of the framing stay as independent test oracles.
+- Use one spelling for new and changed names (see open question 1).
+- Renames from the findings: `get_compute_store`, `_committed`, `MAX_ISSUE_ATTEMPTS`,
+  `_check_record`. `InvalidRecord` gets a docstring.
+
+Verification: structure only. The suite is green before and after.
+
+### 2. Stored records and the OpenBao client
+
+- The claim record becomes a frozen pydantic model that is also the store's domain type. It
+  replaces `ClaimRecord`, `ComputeKeypair` and `Claimant`.
+- `PassphraseCheckRecord` becomes a model.
+- OpenBao KV requests and responses use models. A response that does not match maps to
+  `OpenBaoUnavailable` or `OpenBaoUncertainWrite`, as now.
+- One `create_or_read` helper replaces the two copies of "create with CAS 0, then read again".
+
+Verification: the existing corruption and OpenBao client tests stay green. A new test reads a
+claim record and a check record in today's stored JSON. The OpenBao failure test for the first
+check record write is added.
+
+### 3. Runner boundary and user-mode recryption
+
+- One payload model for each runner operation, shared by the parent and the runner.
+  `KeypairMaterial` becomes a model.
+- The runner has one recryption core.
+- User-mode recryption sends the compute public key on stdin, as compute mode does. This removes
+  `storage.py`, `request_staging_dir`, `HEADERS_DIR`, `headers_dir` and the creation of the
+  `headers` directory (see open question 2).
+- `UnusableComputeKey` replaces the bare `RuntimeError`. One `_key_pair_status` maps exit codes.
+  The unused `verbose` and `decryption_passphrase` parameters go. The runner decodes both key
+  kinds with `validate=True`.
+
+Verification: test first for "no file is written and no `headers` directory is made". The test
+for an unexpected inspection exit status is added. The rest is structure only.
+
+### 4. HTTP API models
+
+- A shared `Crypt4ghHeader` type with strict base64 decoding (see open question 3). An exception
+  handler keeps today's 422 body.
+- Shared field types for the key ID and the expiration date. The expiration date is held as a
+  `datetime` and written with `to_iso`.
+- `ClaimConflictDetail` is shared by `compute.py` and `exchange.py`.
+- `TokenResponse` and a callback query model in `user_server.py`.
+- A `_key_info_fields(issued)` helper removes the 13 unused `type: ignore` comments.
+- `UserService` becomes a dataclass. `require_user_sign_in` reads `app.state` directly.
+
+Verification: test first for strict decoding. The API tests stay green and pin the responses.
+
+### 5. Compute wiring
+
+- The store holds the passphrase (or a small `ComputeKeys` service does). The compute routes no
+  longer use `get_private_key_passphrase`. The passphrase type is `str`.
+- `compute_server.py` shares the code of its public and internal listeners.
+- `prepare_tls` is a required argument.
+- The key generator is built in `compute_server.py`, not in the routes module.
+
+Verification: test first for the passphrase source. The listener and real-OpenBao tests stay
+green.
+
+### 6. Tests
+
+- Shared constants come from production: the Keycloak secret path, `CAS_MISMATCH` and a new
+  `claim_record_path`. One independent test pins the stored locator format.
+- Tests build the compute app, store and key policy with the production factories or one fixture
+  in `compute_harness`. `serving_compute` uses `compute_server`.
+- One definition each of `_observe_exec`, `Clock`, `_state_files` and the environment clean-up.
+- One mechanism fences TLS setup when a test starts the real service (see open question 4).
+- `anyio_backend` moves to `conftest.py`. Tests that wrap coroutines in `asyncio.run` become async
+  tests.
+- The test clean-code findings: no test branches on its parameter, each case id is next to its
+  case, and no dispatch by string.
+
+Verification: the number of tests may change only where duplicates merge or a branching test
+splits. The slice notes list each such change.
+
+### 7. Type checking
+
+- Add mypy to the development dependencies and to the checks in `tests/README.md` or the
+  project's check list (see open question 5).
+
+Verification: mypy runs from the project environment with no errors other than missing library
+stubs, or with stubs added.
+
+## Open questions
+
+1. **Spelling of "keypair".** The HTTP API uses `keypair` (`crypt4gh_compute_keypair_id`), and
+   most code names do too. Recommendation: `keypair` in code names (`KeyPairStatus` becomes
+   `KeypairStatus`) and "key pair" in prose. The API field names do not change.
+2. **Existing `headers` directories.** Recommendation: stop making the directory and leave an
+   existing one as it is. The README says that it can be removed.
+3. **Strict base64.** Recommendation: the standard alphabet, padding required, no white space.
+   Clients that send `base64.b64encode` output are not affected. Inputs with line breaks or
+   without padding get the 422 response.
+4. **TLS fence for real service tests.** `SERVICE_LAUNCHER` replaces `setup_ssl_cert` in the
+   child process; `fenced_service` puts a failing `mkcert` first on `PATH`. Choose in slice 6
+   after an inventory of their users. Criteria: the real `mkcert` never runs, and the test runs
+   as much of `main.py` as possible.
+5. **mypy as a dependency.** This needs a lock file update, which may need network access. If it
+   is not possible, the slice records how to run mypy with `uv run --with mypy`.
+
+## Risks
+
+- Slices 2 and 3 change the code that reads stored records and that handles key material. The
+  real-OpenBao suite runs after slices 2, 3 and 5.
+- Slice 6 touches many test files. Run it last, so that earlier slices do not conflict with it.
+- The Keycloak browser test cannot run here (no Docker and no local Keycloak). It is reported as
+  not run.
+
+## User Check-in
+
+- Before implementation: approval of this plan and answers to the open questions.
+- After slice 7: review of the branch before a merge to `main`.
+
+## Progress
+
+- [ ] 1. Layering and names
+- [ ] 2. Stored records and the OpenBao client
+- [ ] 3. Runner boundary and user-mode recryption
+- [ ] 4. HTTP API models
+- [ ] 5. Compute wiring
+- [ ] 6. Tests
+- [ ] 7. Type checking
