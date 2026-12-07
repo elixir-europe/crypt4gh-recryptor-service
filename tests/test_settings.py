@@ -3,7 +3,6 @@
 Names come from the production models. Only the tests of earlier names spell a name by hand.
 """
 
-import os
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -29,7 +28,7 @@ import pytest
 import yaml
 
 from fenced_service import run_service_command
-from service_settings import as_environment, as_yaml_mapping, placeholder_settings
+from service_settings import as_environment, as_yaml_mapping, placeholder_settings, remove_variables
 from tls_certificates import TlsMaterial
 
 MODES = [ServerMode.USER, ServerMode.COMPUTE]
@@ -42,8 +41,7 @@ TmpPath = Annotated[Path, pytest.fixture]
 
 @pytest.fixture(autouse=True)
 def clean_environment(tmp_path: TmpPath, monkeypatch: MonkeyPatch) -> None:
-    for name in [name for name in os.environ if name.upper().startswith('C4GH_RECRYPTOR_')]:
-        monkeypatch.delenv(name)
+    remove_variables(monkeypatch)
     monkeypatch.chdir(tmp_path)
 
 

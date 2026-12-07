@@ -13,9 +13,14 @@ _PEM_END = '-----END CRYPT4GH PUBLIC KEY-----'
 MALFORMED_HEADER_DETAIL = 'Malformed or undecryptable crypt4gh_header'
 
 
-def public_key_pem(key: PrivateKey) -> str:
-    encoded = base64.b64encode(bytes(key.public_key)).decode('ascii')
+def public_key_text(public_key: bytes) -> str:
+    """Crypt4GH public key text for raw key bytes, which need not be a valid key."""
+    encoded = base64.b64encode(public_key).decode('ascii')
     return f'{_PEM_BEGIN}\n{encoded}\n{_PEM_END}\n'
+
+
+def public_key_pem(key: PrivateKey) -> str:
+    return public_key_text(bytes(key.public_key))
 
 
 def public_key_from_pem(pem: str) -> bytes:

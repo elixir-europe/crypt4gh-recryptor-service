@@ -28,6 +28,7 @@ from key_material import (new_openssh_key,
                           write_openssh_private_key,
                           write_openssh_public_key,
                           write_raw_crypt4gh_public_key)
+from observation import observe_exec
 
 PASSPHRASE = 'non-secret-key-inspection-passphrase'
 WRONG_PASSPHRASE = 'non-secret-wrong-passphrase'
@@ -251,19 +252,6 @@ def test_unexpected_runner_exit_for_key_material_is_a_command_error(
 # generation command applies a logging configuration named by C4GH_LOG.
 
 
-def _observe_exec(
-        monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[Any, ...], dict[str, str] | None]]:
-    original = asyncio.create_subprocess_exec
-    observed: list[tuple[tuple[Any, ...], dict[str, str] | None]] = []
-
-    async def observe(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
-        observed.append((args, kwargs.get('env')))
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(asyncio, 'create_subprocess_exec', observe)
-    return observed
-
-
 def test_inspection_keeps_passphrase_and_key_material_private(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
@@ -272,7 +260,7 @@ def test_inspection_keeps_passphrase_and_key_material_private(
     monkeypatch.setenv('C4GH_LOG', str(config))
     files = _crypt4gh_pair(tmp_path, PASSPHRASE)
     private_hex = crypt4gh.keys.get_private_key(files.private, lambda: PASSPHRASE).hex()
-    observed = _observe_exec(monkeypatch)
+    observed = observe_exec(monkeypatch)
 
     assert _inspect(files, PASSPHRASE) is KeypairStatus.UNLOCKED_MATCHING
 

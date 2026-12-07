@@ -4,7 +4,7 @@ Tests give settings as flat mappings keyed by the dotted field path, such as `pu
 they can be combined with `|`. The environment names come from the production models.
 """
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 import json
 import os
@@ -99,6 +99,13 @@ def make_key_directories(settings: UserSettings) -> None:
 
 def is_settings_variable(name: str) -> bool:
     return name.upper().startswith(ENV_PREFIX)
+
+
+def remove_variables(monkeypatch: pytest.MonkeyPatch,
+                     is_removed: Callable[[str], bool] = is_settings_variable) -> None:
+    """Remove the settings variables, or the variables that is_removed selects, for one test."""
+    for name in [name for name in os.environ if is_removed(name)]:
+        monkeypatch.delenv(name)
 
 
 def environment_without_settings() -> dict[str, str]:

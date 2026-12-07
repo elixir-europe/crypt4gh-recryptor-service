@@ -6,10 +6,10 @@ import shutil
 import tempfile
 from typing import Annotated
 
-from crypt4gh_recryptor_service.config import ENV_PREFIX
 import pytest
 
 from local_services import set_pytest_config
+from service_settings import is_settings_variable
 from tls_certificates import create_tls_material, TlsMaterial
 
 _session_directories: list[tuple[str, str]] = []
@@ -22,7 +22,7 @@ def pytest_configure(config: pytest.Config) -> None:
     and secrets from C4GH_RECRYPTOR_ variables. Without this, a developer's own
     c4gh_recryptor_user directory or variables change or break the tests.
     """
-    for name in [name for name in os.environ if name.upper().startswith(ENV_PREFIX)]:
+    for name in [name for name in os.environ if is_settings_variable(name)]:
         del os.environ[name]
     session_directory = tempfile.mkdtemp(prefix='c4gh-recryptor-tests-')
     _session_directories.append((os.getcwd(), session_directory))

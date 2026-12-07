@@ -5,7 +5,6 @@ runner. Command-level tests start the real `user` command with mkcert fenced off
 """
 
 import asyncio
-import os
 from pathlib import Path
 from typing import Annotated, Callable
 
@@ -37,7 +36,7 @@ from key_material import (new_openssh_key,
                           write_openssh_private_key,
                           write_openssh_public_key)
 from scripted_terminal import ScriptedTerminal
-from service_settings import as_environment, PLACEHOLDER_KEYCLOAK, user_settings
+from service_settings import as_environment, PLACEHOLDER_KEYCLOAK, remove_variables, user_settings
 
 PASSPHRASE_VARIABLE = passphrase_variable(ServerMode.USER)
 # The user command needs its required settings before it reaches the user keys.
@@ -49,8 +48,8 @@ WRONG = 'non-secret-wrong-passphrase'
 @pytest.fixture(autouse=True)
 def clean_environment(tmp_path: Annotated[Path, pytest.fixture],
                       monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
-    for name in [name for name in os.environ if name.startswith('C4GH_')]:
-        monkeypatch.delenv(name)
+    # Also the Crypt4GH library's own variables, such as C4GH_LOG.
+    remove_variables(monkeypatch, lambda name: name.upper().startswith('C4GH_'))
     monkeypatch.chdir(tmp_path)
 
 

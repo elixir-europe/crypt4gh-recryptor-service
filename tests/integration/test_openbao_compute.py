@@ -42,6 +42,7 @@ from local_services import (free_port,
                             start_service_command,
                             stop_process_group,
                             tls_client)
+from observation import file_contents
 from openbao_server import MOUNT, OpenBaoServer, PATH_PREFIX, running_openbao
 from service_settings import (as_environment,
                               environment_without_settings,
@@ -421,7 +422,7 @@ def test_sealed_openbao_fails_closed_without_local_fallback(
         compute: Annotated[RunningCompute, pytest.fixture],
         openbao: Annotated[OpenBaoServer, pytest.fixture]) -> None:
     info = request_compute_key(compute.tls, compute.public_url, PrivateKey.generate()).json()
-    before = _state_files(compute.state)
+    before = file_contents(compute.state)
     openbao.seal()
 
     issued = request_compute_key(compute.tls, compute.public_url, PrivateKey.generate())
@@ -434,11 +435,7 @@ def test_sealed_openbao_fails_closed_without_local_fallback(
         })
 
     assert issued.status_code == lookup.status_code == 503
-    assert _state_files(compute.state) == before
-
-
-def _state_files(state: Path) -> dict[Path, bytes]:
-    return {path: path.read_bytes() for path in state.rglob('*') if path.is_file()}
+    assert file_contents(compute.state) == before
 
 
 class ComputeProcesses:

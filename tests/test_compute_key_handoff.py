@@ -10,7 +10,7 @@ import asyncio
 import os
 from pathlib import Path
 import sys
-from typing import Annotated, Any
+from typing import Annotated
 
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair_material,
                                               crypt4gh_recrypt_header_with_key_material,
@@ -25,27 +25,17 @@ from crypt4gh_test_data import (public_key_from_pem,
                                 public_key_pem,
                                 readable_session_keys,
                                 sealed_header)
+from observation import file_contents, observe_exec, ObservedProcesses
 
 MARKER = 'non-secret-handoff-passphrase-marker'
 
 
-def _observe_exec(monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[Any, ...], dict]]:
-    original = asyncio.create_subprocess_exec
-    observed: list[tuple[tuple[Any, ...], dict]] = []
-
-    async def observe(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
-        observed.append((args, kwargs.get('env') or {}))
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(asyncio, 'create_subprocess_exec', observe)
+def _observe_exec(monkeypatch: pytest.MonkeyPatch) -> ObservedProcesses:
+    """Observe the runner while the passphrase variables hold the marker."""
     for variable in passphrase_variables():
         monkeypatch.setenv(variable, MARKER)
     monkeypatch.setenv('PATH', f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
-    return observed
-
-
-def _files(directory: Path) -> set[Path]:
-    return {path for path in directory.rglob('*') if path.is_file()}
+    return observe_exec(monkeypatch)
 
 
 def _keypair(material: KeypairMaterial) -> KeypairMaterial:
@@ -69,7 +59,7 @@ def test_generated_keypair_is_returned_without_files_or_disclosure(
 
     material = asyncio.run(crypt4gh_generate_keypair_material(MARKER, 'test'))
 
-    assert _files(tmp_path) == set()
+    assert file_contents(tmp_path) == {}
     assert material.private_key.startswith('-----BEGIN CRYPT4GH PRIVATE KEY-----\n')
     assert canonical_public_key(material.public_key) == material.public_key
     captured = capfd.readouterr()
@@ -93,7 +83,7 @@ def test_recryption_writes_no_file_and_keeps_keys_out_of_arguments(
             header, _keypair(generated), public_key_pem(job_key), passphrase=MARKER))
 
     assert readable_session_keys(out_header, job_key) == [session_key]
-    assert _files(tmp_path) == set()
+    assert file_contents(tmp_path) == {}
     captured = capfd.readouterr()
     for args, environment in observed:
         exposed = repr(args) + repr(environment)

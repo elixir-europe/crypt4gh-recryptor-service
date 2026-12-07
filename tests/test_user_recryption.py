@@ -24,6 +24,7 @@ from crypt4gh_test_data import (header_for,
                                 public_key_pem,
                                 session_keys)
 from key_material import write_crypt4gh_private_key, write_crypt4gh_public_key
+from observation import file_contents
 from scripted_terminal import ScriptedTerminal
 from service_settings import user_settings
 
@@ -81,22 +82,18 @@ def test_header_that_is_not_strict_base64_is_422(app: Annotated[FastAPI, pytest.
     assert response.json() == {'detail': MALFORMED_HEADER_DETAIL}
 
 
-def _files(directory: Path) -> dict[Path, bytes]:
-    return {path: path.read_bytes() for path in directory.rglob('*') if path.is_file()}
-
-
 def test_user_recryption_writes_no_file_and_needs_no_headers_directory(
         settings: Annotated[UserSettings, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     user_key, compute_key = PrivateKey.generate(), PrivateKey.generate()
     write_crypt4gh_private_key(settings.keys.private_key_path, user_key, CONFIGURED_PASSPHRASE)
     write_crypt4gh_public_key(settings.keys.public_key_path, user_key)
-    before = _files(settings.working_dir)
+    before = file_contents(settings.working_dir)
     during: list[dict[Path, bytes]] = []
     run_runner = crypt._run_runner_process
 
     async def observed_runner(*args: Any, **kwargs: Any) -> tuple[int, bytes]:
-        during.append(_files(settings.working_dir))
+        during.append(file_contents(settings.working_dir))
         return await run_runner(*args, **kwargs)
 
     async def key_info(*args: object) -> SimpleNamespace:
@@ -115,7 +112,7 @@ def test_user_recryption_writes_no_file_and_needs_no_headers_directory(
             json={'crypt4gh_header': header_for(bytes(user_key.public_key), os.urandom(32))})
 
     assert response.status_code == 200
-    assert during == [before] and _files(settings.working_dir) == before
+    assert during == [before] and file_contents(settings.working_dir) == before
     assert not (settings.working_dir / 'headers').exists()
 
 

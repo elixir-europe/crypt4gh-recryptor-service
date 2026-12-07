@@ -298,9 +298,17 @@ The user approved this plan and the recommendations of all five open questions o
   which does not run the lifespan. `test_compute_store.py` keeps its own 2-hour policy, because
   its expected dates and rotations depend on it. `serving_compute` already used
   `compute_servers` and `serve_until_either_stops`; it stays. Suite: 708 passed.
-- Remaining: `MockOpenBao` replies from the KV models, the duplicates (`_observe_exec`,
-  `_state_files`, environment clean-up), the TLS fence choice, `anyio_backend` and async tests,
-  and the clean-code items.
+- Part 3, duplicates: `tests/observation.py` has `observe_exec` and `file_contents`. They
+  replace three `_observe_exec`, two `_state_files`, and `_files` and `_local_files`. The
+  observer records `env` as given, because two tests check that the service passes an explicit
+  environment. `test_compute_key_handoff` keeps a small wrapper that also sets the passphrase
+  variables. `service_settings.remove_variables` replaces the three `clean_environment` loops;
+  the user key startup tests also remove the library's `C4GH_` variables, as before.
+  `conftest.py` uses `is_settings_variable`. `crypt4gh_test_data.public_key_text` gives the PEM
+  text for raw key bytes, and `key_material` uses it. Suite: 708 passed; real-OpenBao suite: 15
+  passed.
+- Remaining: `MockOpenBao` replies from the KV models, the TLS fence choice, `anyio_backend` and
+  async tests, and the clean-code items.
 
 ## Progress
 

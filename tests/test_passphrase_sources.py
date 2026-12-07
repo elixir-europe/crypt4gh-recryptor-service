@@ -22,7 +22,7 @@ import pytest
 import yaml
 
 from fenced_service import run_service_command, TerminalSession
-from service_settings import as_environment, placeholder_settings
+from service_settings import as_environment, placeholder_settings, remove_variables
 from tls_certificates import TlsMaterial
 
 USER_VARIABLE = passphrase_variable(ServerMode.USER)
@@ -37,8 +37,7 @@ MODES = [ServerMode.USER, ServerMode.COMPUTE]
 @pytest.fixture(autouse=True)
 def clean_environment(tmp_path: Annotated[Path, pytest.fixture],
                       monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
-    for name in [name for name in os.environ if name.startswith('C4GH_RECRYPTOR_')]:
-        monkeypatch.delenv(name)
+    remove_variables(monkeypatch)
     monkeypatch.chdir(tmp_path)
 
 

@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from nacl.bindings import crypto_sign_ed25519_pk_to_curve25519
 from nacl.public import PrivateKey
 
-from crypt4gh_test_data import public_key_pem
+from crypt4gh_test_data import public_key_pem, public_key_text
 
 _PRIVATE_BEGIN = '-----BEGIN CRYPT4GH PRIVATE KEY-----'
 _PRIVATE_END = '-----END CRYPT4GH PRIVATE KEY-----'
@@ -27,9 +27,7 @@ def write_crypt4gh_public_key(path: Path, key: PrivateKey) -> None:
 
 
 def write_raw_crypt4gh_public_key(path: Path, public_key: bytes) -> None:
-    encoded = base64.b64encode(public_key).decode('ascii')
-    path.write_text(f'-----BEGIN CRYPT4GH PUBLIC KEY-----\n{encoded}\n'
-                    '-----END CRYPT4GH PUBLIC KEY-----\n')
+    path.write_text(public_key_text(public_key))
 
 
 def new_openssh_key() -> ed25519.Ed25519PrivateKey:

@@ -16,26 +16,9 @@ import pytest
 
 from crypt4gh_debug_log import debug_log_config, secrets_in
 from crypt4gh_test_data import public_key_pem, readable_session_keys, sealed_header
+from observation import observe_exec
 
 MARKER = 'non-secret-passphrase-marker'
-
-
-def _observe_exec(
-        monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[Any, ...], dict[str, str] | None]]:
-    original = asyncio.create_subprocess_exec
-    observed: list[tuple[tuple[Any, ...], dict[str, str] | None]] = []
-
-    async def observe(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
-        observed.append((args, kwargs.get('env')))
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(asyncio, 'create_subprocess_exec', observe)
-    for variable in passphrase_variables():
-        monkeypatch.setenv(variable, MARKER)
-    # A copy of the passphrase under another name must not reach the child either.
-    monkeypatch.setenv('TEST_COPY_OF_PASSPHRASE', MARKER)
-    monkeypatch.setenv('PATH', f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
-    return observed
 
 
 def _assert_private_exec(observed: list[tuple[tuple[Any, ...], dict[str, str] | None]],
@@ -53,7 +36,7 @@ def test_key_generation_keeps_passphrase_out_of_process_and_diagnostics(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         capsys: Annotated[pytest.CaptureFixture[str], pytest.fixture]) -> None:
-    observed = _observe_exec(monkeypatch)
+    observed = observe_exec(monkeypatch)
     private_path = tmp_path / 'compute.priv'
     public_path = tmp_path / 'compute.pub'
 
@@ -89,7 +72,7 @@ def test_recryption_keeps_passphrase_private_and_produces_usable_header(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         capsys: Annotated[pytest.CaptureFixture[str], pytest.fixture]) -> None:
-    observed = _observe_exec(monkeypatch)
+    observed = observe_exec(monkeypatch)
     private_path = tmp_path / 'compute.priv'
     public_path = tmp_path / 'compute.pub'
     asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test'))
@@ -138,7 +121,7 @@ def test_a_short_passphrase_does_not_remove_unrelated_variables(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     # The passphrase is part of PATH. Only a value that equals the passphrase is withheld.
-    observed = _observe_exec(monkeypatch)
+    observed = observe_exec(monkeypatch)
     short = os.sep
     assert short in os.environ['PATH']
     private_path = tmp_path / 'key.priv'

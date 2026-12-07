@@ -43,6 +43,7 @@ from local_services import (bound_to_process_streams,
                             start_service_command,
                             stop_process_group,
                             tls_client)
+from observation import file_contents
 from openbao_double import MockOpenBao, MOUNT, PATH_PREFIX, SERVICE_TOKEN
 from service_settings import (as_environment,
                               environment_without_settings,
@@ -259,12 +260,6 @@ def _claim_records(compute_listeners: ComputeListeners) -> dict[str, object]:
     }
 
 
-def _state_files(state: Path) -> dict[Path, bytes]:
-    return {
-        path.relative_to(state): path.read_bytes() for path in state.rglob('*') if path.is_file()
-    }
-
-
 def test_token_key_request_and_certified_recryption_share_state(
         compute_listeners: Annotated[ComputeListeners, pytest.fixture]) -> None:
     user_key, job_key, session_key = PrivateKey.generate(), PrivateKey.generate(), os.urandom(32)
@@ -415,7 +410,7 @@ def test_openbao_failure_fails_closed_without_disclosure_or_local_state(
         token_file: Annotated[Path, pytest.fixture],
         failure: str) -> None:
     info = compute_listeners.request_compute_key().json()
-    before = _state_files(compute_listeners.state)
+    before = file_contents(compute_listeners.state)
     if failure == 'sealed':
         compute_listeners.openbao.sealed = True
     elif failure == 'denied':
@@ -441,7 +436,7 @@ def test_openbao_failure_fails_closed_without_disclosure_or_local_state(
     output = issued.text + lookup.text + compute_listeners.output()
     for secret in (SERVICE_TOKEN, 'revoked-token', CLIENT_SECRET):
         assert secret not in output
-    assert _state_files(compute_listeners.state) == before
+    assert file_contents(compute_listeners.state) == before
 
 
 def test_renewed_openbao_token_is_used_without_a_restart(

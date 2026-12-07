@@ -38,6 +38,7 @@ from crypt4gh_test_data import (encode_header,
                                 public_key_pem,
                                 session_keys)
 from compute_harness import Clock, in_process_apps, in_process_transport, KEY_POLICY
+from observation import file_contents
 from openbao_double import InMemoryKv
 
 VALID_HEADER_BYTES = b'header-bytes'
@@ -104,13 +105,13 @@ def recryptions(client: Annotated['ComputeClients', pytest.fixture],
                 monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> list[Recryption]:
     """Replace the Crypt4GH command; record what the route gives it and check for files."""
     calls: list[Recryption] = []
-    before = _local_files(client.working_dir)
+    before = file_contents(client.working_dir)
 
     async def record_recryption(header: bytes,
                                 compute_keypair: KeypairMaterial,
                                 encryption_public_key: str,
                                 passphrase: str) -> bytes:
-        assert _local_files(client.working_dir) == before
+        assert file_contents(client.working_dir) == before
         assert passphrase == PASSPHRASE
         calls.append((header, compute_keypair, encryption_public_key))
         return RECRYPTED_HEADER_BYTES
@@ -155,14 +156,10 @@ def test_internal_app_recrypts_without_a_passphrase_in_its_state() -> None:
     assert session_keys(response.json()['crypt4gh_header'], user_key) == [session_key]
 
 
-def _local_files(working_dir: Path) -> list[Path]:
-    return [path for path in working_dir.rglob('*') if path.is_file()]
-
-
 def test_compute_key_is_reused_and_leaves_no_local_key_state(
         client: Annotated[ComputeClients, pytest.fixture],
         user_public_key: Annotated[str, pytest.fixture]) -> None:
-    before = _local_files(client.working_dir)
+    before = file_contents(client.working_dir)
 
     first = client.issue(user_public_key)
     second = client.issue(user_public_key)
@@ -170,7 +167,7 @@ def test_compute_key_is_reused_and_leaves_no_local_key_state(
     assert first == second
     expiration = datetime.fromisoformat(first['crypt4gh_compute_keypair_expiration_date'])
     assert expiration.utcoffset() is not None
-    assert _local_files(client.working_dir) == before
+    assert file_contents(client.working_dir) == before
     assert not (client.working_dir / 'compute_keys').exists()
     assert not (client.working_dir / 'user_keys').exists()
 
@@ -392,7 +389,7 @@ def test_failed_or_cancelled_job_recryption_leaves_no_file(
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         cancel: bool) -> None:
     key_id = client.issue(user_public_key)['crypt4gh_compute_keypair_id']
-    before = _local_files(client.working_dir)
+    before = file_contents(client.working_dir)
 
     async def exercise() -> None:
         started = asyncio.Event()
@@ -420,7 +417,7 @@ def test_failed_or_cancelled_job_recryption_leaves_no_file(
             else:
                 with pytest.raises(RuntimeError, match='command failed'):
                     await task
-        assert _local_files(client.working_dir) == before
+        assert file_contents(client.working_dir) == before
 
     asyncio.run(exercise())
 
