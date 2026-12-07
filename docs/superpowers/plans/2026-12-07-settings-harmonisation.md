@@ -26,19 +26,19 @@ and the field: for example, `keycloak.client_id` in user mode is
 | `host` | `host` | |
 | `port` | `port` | |
 | `allowed_origins` | `allowed_origins` | |
-| `user_private_key` | `keys.private_key_file` | Now has an effect. Relative to `user_keys/`. |
-| `user_public_key` | `keys.public_key_file` | Now has an effect. Relative to `user_keys/`. |
+| `user_private_key` | `keys.private_key_path` | Now has an effect. Default `user_keys/user_key.priv`. |
+| `user_public_key` | `keys.public_key_path` | Now has an effect. Default `user_keys/user_key.pub`. |
 | `private_key_comment` | `keys.comment` | |
-| `private_key_passphrase_file` | `keys.passphrase_file` | |
+| `private_key_passphrase_file` | `keys.passphrase_path` | |
 | `keycloak_issuer` | `keycloak.issuer` | Required. |
 | `keycloak_client_id` | `keycloak.client_id` | Required. |
 | `keycloak_callback_url` | `keycloak.callback_url` | |
-| `keycloak_ca` | `keycloak.ca` | |
+| `keycloak_ca` | `keycloak.ca_path` | |
 | `compute_host` | `compute.host` | |
 | `compute_port` | `compute.port` | |
-| `compute_ca` | `compute.ca` | |
-| `ssl_certfile` | `tls.certfile` | |
-| `ssl_keyfile` | `tls.keyfile` | |
+| `compute_ca` | `compute.ca_path` | |
+| `ssl_certfile` | `tls.cert_path` | Default `certs/{host}.pem`. |
+| `ssl_keyfile` | `tls.key_path` | Default `certs/{host}-key.pem`. |
 | `server_mode`, `use_https`, `dev_mode` | — | Removed. |
 
 ### Compute mode (`C4GH_RECRYPTOR_COMPUTE_`)
@@ -48,25 +48,25 @@ and the field: for example, `keycloak.client_id` in user mode is
 | `host` | `host` | |
 | `port` | `port` | Must differ from `pulsar.port`. |
 | `private_key_comment` | `keys.comment` | |
-| `private_key_passphrase_file` | `keys.passphrase_file` | |
+| `private_key_passphrase_file` | `keys.passphrase_path` | |
 | `compute_key_id_prefix` | `keys.id_prefix` | |
 | `compute_key_expiration_delta_secs` | `keys.lifetime_secs` | |
 | `compute_key_min_expiration_delta_req` | `keys.min_remaining_secs` | |
 | `keycloak_introspection_url` | `keycloak.introspection_url` | Required. |
-| `keycloak_ca` | `keycloak.ca` | |
+| `keycloak_ca` | `keycloak.ca_path` | |
 | `keycloak_issuer` | `keycloak.issuer` | Required. |
 | `keycloak_audience` | `keycloak.audience` | Required. |
 | `keycloak_client_id` | `keycloak.client_id` | Required. |
 | `pulsar_host` | `pulsar.host` | |
 | `pulsar_port` | `pulsar.port` | Required. |
-| `pulsar_client_certificate` | `pulsar.client_certificate` | Required. |
+| `pulsar_client_certificate` | `pulsar.client_certificate_path` | Required. |
 | `openbao_address` | `openbao.address` | Required. |
-| `openbao_ca` | `openbao.ca` | |
-| `openbao_token_file` | `openbao.token_file` | Required. |
+| `openbao_ca` | `openbao.ca_path` | |
+| `openbao_token_file` | `openbao.token_path` | Required. |
 | `openbao_mount` | `openbao.mount` | Required. |
 | `openbao_path_prefix` | `openbao.path_prefix` | Required. |
-| `ssl_certfile` | `tls.certfile` | |
-| `ssl_keyfile` | `tls.keyfile` | |
+| `ssl_certfile` | `tls.cert_path` | Default `certs/{host}.pem`. |
+| `ssl_keyfile` | `tls.key_path` | Default `certs/{host}-key.pem`. |
 | `keycloak_client_secret` | — | Removed. OpenBao holds it. |
 | `server_mode`, `use_https`, `dev_mode` | — | Removed. |
 
@@ -74,15 +74,16 @@ and the field: for example, `keycloak.client_id` in user mode is
 
 | Earlier name | New name |
 | --- | --- |
-| `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE` | `C4GH_RECRYPTOR_USER_PRIVATE_KEY_PASSPHRASE` and `C4GH_RECRYPTOR_COMPUTE_PRIVATE_KEY_PASSPHRASE` |
+| `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE` | `C4GH_RECRYPTOR_USER_SECRETS_PRIVATE_KEY_PASSPHRASE` and `C4GH_RECRYPTOR_COMPUTE_SECRETS_PRIVATE_KEY_PASSPHRASE` |
 | `DEFAULT_WORKING_DIR_USER` (`.env` only) | `C4GH_RECRYPTOR_USER_WORKING_DIR` (environment or `.env`) |
 | `DEFAULT_WORKING_DIR_COMPUTE` (`.env` only) | `C4GH_RECRYPTOR_COMPUTE_WORKING_DIR` (environment or `.env`) |
 
-The passphrase variables keep `PRIVATE_KEY_` and do not move under `KEYS_`: a variable that
-starts with a section name would go into that section and be refused as an unknown field (naming
-rule 4 in the design).
+Every path setting is either absolute or relative to the working directory. Every secret
+variable is in the reserved `SECRETS_` group.
 
-The user decided on 2026-12-07 to put the key settings of both modes in a `keys` section.
+The user decided these on 2026-12-07: the key settings of both modes are in a `keys` section;
+settings that name a file end in `_path` and stay one level deep; all paths are absolute or
+relative to the working directory; secret variables use the `SECRETS_` group.
 
 ## Constraints
 
@@ -121,6 +122,8 @@ Tests:
   setup, through the fenced service command.
 - The bootstrap variable moves the working directory, from the environment and from `.env`;
   `working_dir` in YAML is refused.
+- Relative paths in every path setting are resolved against the working directory, also when the
+  service starts from another current directory. Absolute paths are used as they are.
 - Existing component, listener, route and startup tests pass with sections instead of the
   `*Config` models.
 
@@ -151,12 +154,12 @@ Tests:
 
 ### 4. User key files
 
-Honour `private_key_file` and `public_key_file`.
+Honour `keys.private_key_path` and `keys.public_key_path`.
 
 Tests:
 
 - The settings change which files the service validates, generates and uses for recryption.
-- A relative path is relative to `user_keys/`. An absolute path is used as it is.
+- A relative path is relative to the working directory. An absolute path is used as it is.
 
 ### 5. `/info`
 

@@ -98,14 +98,15 @@ The user made these decisions on 2026-12-07.
 
 The standard nested delimiter is `__`. A single `_` works with `env_nested_max_split=1`. This was
 verified with pydantic-settings 2.14.2: `C4GH_X_OPENBAO_TOKEN_FILE` becomes `openbao.token_file`,
-and a flat `PRIVATE_KEY_PASSPHRASE_FILE` still works. This needs three naming rules in each mode:
+and a flat `PRIVATE_KEY_PASSPHRASE_FILE` still works. This needs four naming rules in each mode:
 
 1. Only one nesting level: sections hold fields, not other sections.
 2. Section names have no underscore.
 3. No top-level field name starts with a section name followed by `_`.
-4. No variable that is not a setting (a secret or the working directory) starts with the mode
-   prefix, a section name and `_`. Otherwise the environment source puts it into that section,
-   where it is an unknown field.
+4. `secrets` is a reserved group name, and no section may use it. Every secret variable is
+   named `<prefix>SECRETS_<NAME>`. The settings sources ignore this group, because it is not a
+   field; the secrets module reads it. The working directory variable does not start with a
+   section name followed by `_`.
 
 A unit test over the settings models enforces these rules.
 
@@ -122,26 +123,33 @@ frozen). The settings class has its real types and required fields.
 | --- | --- | --- |
 | `host`, `port` | top level | host text, port 1–65535; defaults as today |
 | `allowed_origins` | top level | list of exact origins; default empty |
-| `private_key_file`, `public_key_file` | `keys` | paths; relative paths are relative to `user_keys/`; defaults `user_key.priv` and `user_key.pub` |
+| `private_key_path`, `public_key_path` | `keys` | paths; defaults `user_keys/user_key.priv` and `user_keys/user_key.pub` |
 | `comment` | `keys` | text; default as today |
-| `passphrase_file` | `keys` | optional path to a secret file (see [Secrets](#secrets)) |
-| `issuer`, `client_id`, `callback_url`, `ca` | `keycloak` | HTTPS URL without credentials (required); non-empty text (required); HTTPS callback URL with the supported path (default as today); optional existing file |
-| `host`, `port`, `ca` | `compute` | the compute service address; optional existing file |
-| `certfile`, `keyfile` | `tls` | file name templates with `{host}`; defaults as today |
+| `passphrase_path` | `keys` | optional path to a secret file (see [Secrets](#secrets)) |
+| `issuer`, `client_id`, `callback_url`, `ca_path` | `keycloak` | HTTPS URL without credentials (required); non-empty text (required); HTTPS callback URL with the supported path (default as today); optional existing file |
+| `host`, `port`, `ca_path` | `compute` | the compute service address; optional existing file |
+| `cert_path`, `key_path` | `tls` | path templates with `{host}`; defaults `certs/{host}.pem` and `certs/{host}-key.pem` |
 
 **Compute mode** (`C4GH_RECRYPTOR_COMPUTE_`):
 
 | Name | Section | Type and presence |
 | --- | --- | --- |
 | `host`, `port` | top level | as in user mode; the ports of the two listeners must differ |
-| `comment`, `passphrase_file` | `keys` | as in user mode |
-| `introspection_url`, `ca`, `issuer`, `audience`, `client_id` | `keycloak` | HTTPS URL without credentials; optional existing file; non-empty text (all others required) |
-| `host`, `port`, `client_certificate` | `pulsar` | host text; required port; required pinned client certificate file |
-| `address`, `ca`, `token_file`, `mount`, `path_prefix` | `openbao` | HTTPS URL without credentials; optional existing file; existing file; path segments (all required except `ca`) |
+| `comment`, `passphrase_path` | `keys` | as in user mode |
+| `introspection_url`, `ca_path`, `issuer`, `audience`, `client_id` | `keycloak` | HTTPS URL without credentials; optional existing file; non-empty text (all others required) |
+| `host`, `port`, `client_certificate_path` | `pulsar` | host text; required port; required pinned client certificate file |
+| `address`, `ca_path`, `token_path`, `mount`, `path_prefix` | `openbao` | HTTPS URL without credentials; optional existing file; existing file; path segments (all required except `ca_path`) |
 | `id_prefix`, `lifetime_secs`, `min_remaining_secs` | `keys` | compute key ID prefix and lifetimes; defaults as today |
 
-The user decided on 2026-12-07 to put the key settings of both modes in a `keys` section.
-| `certfile`, `keyfile` | `tls` | as in user mode |
+The user decided these on 2026-12-07:
+
+- The key settings of both modes are in a `keys` section.
+- A setting that names a file ends in `_path`, and stays one level deep (no `keys.paths`
+  sub-section), so that the single underscore delimiter works.
+- Every path setting is absolute, or relative to the working directory. Relative paths do not
+  depend on the current directory. Setup creates the parent directories of the paths that the
+  service writes itself (the user key files and the certificates) with mode `0700`.
+| `cert_path`, `key_path` | `tls` | as in user mode |
 
 The settings no longer contain `dev_mode`, `use_https`, `server_mode`, `keycloak_client_secret`,
 `ssl_certfile`, `ssl_keyfile`, `user_private_key`, `user_public_key`, `compute_host`,
@@ -151,7 +159,7 @@ are now refused like any other undeclared name.
 The plan can adjust names inside a section, if the naming rules or clarity need it. The plan must
 then show the full name table.
 
-Values that the service derives, such as the certificate path from `tls.certfile` and `host`, are
+Values that the service derives, such as the certificate path from `tls.cert_path` and `host`, are
 properties of the settings. Facts at run time are not settings. For example, the check that the
 certificate files exist after TLS setup stays a startup check, because the service creates those
 files itself.
@@ -213,7 +221,7 @@ settings, because it decides where the YAML file is. It is not a YAML setting, s
 ### Secrets
 
 A secret is never a setting value. Settings can only point to a secret, for example
-`keys.passphrase_file` or `openbao.token_file`. One module defines the secret sources:
+`keys.passphrase_path` or `openbao.token_path`. One module defines the secret sources:
 
 | Source | Behavior |
 | --- | --- |
@@ -226,9 +234,9 @@ Each secret has a fixed chain of sources:
 
 | Secret | Chain |
 | --- | --- |
-| Private key passphrase | `C4GH_RECRYPTOR_<MODE>_PRIVATE_KEY_PASSPHRASE`, then the file that `keys.passphrase_file` names, then (user mode only) the terminal |
+| Private key passphrase | `C4GH_RECRYPTOR_<MODE>_SECRETS_PRIVATE_KEY_PASSPHRASE`, then the file that `keys.passphrase_path` names, then (user mode only) the terminal |
 | Keycloak client secret (compute) | OpenBao record `keycloak`, field `client_secret` |
-| OpenBao service token (compute) | The file that `openbao.token_file` names, read again for each request |
+| OpenBao service token (compute) | The file that `openbao.token_path` names, read again for each request |
 
 The existing rules stay: compute refuses an empty passphrase and never asks at a terminal; user
 mode asks only when no source is configured; messages never contain a secret.
@@ -273,17 +281,19 @@ startup behavior matters.
 4. **YAML file:** setup writes every field, with `null` for required fields that have no default;
    it keeps values that are already in the file; it never writes an environment or `.env` value
    or a secret.
-5. **Environment names:** nested names such as `C4GH_RECRYPTOR_COMPUTE_OPENBAO_TOKEN_FILE` reach
+5. **Environment names:** nested names such as `C4GH_RECRYPTOR_COMPUTE_OPENBAO_TOKEN_PATH` reach
    their field. A test checks the three naming rules over both settings models.
 6. **Working directory:** the bootstrap variable moves the working directory, from the
    environment and from `.env`. `working_dir` in YAML is refused.
 7. **User key files:** the user key settings change which files the service validates, generates
-   and uses. A relative path is relative to `user_keys/`.
+   and uses.
 8. **Secrets:** the existing passphrase source tests keep their behavior with the new variable
    names. Each mode reads only its own passphrase variable. The variable is removed after it is
    read.
 9. **`/info`:** each mode reports its `name`, `version` and `mode`.
 10. **Components:** the OpenBao, Keycloak and listener tests use the sections directly.
+11. **Paths:** relative path settings are resolved against the working directory, also when the
+    service starts from another current directory.
 
 Verification for each commit: the default suite and flake8. At the end: the opt-in real-OpenBao
 suite. The Keycloak browser test needs Docker or a local Keycloak; report it as not run if
