@@ -3,20 +3,41 @@
 import asyncio
 import base64
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from hashlib import sha256
-import math
 import secrets
 import time
-from typing import Callable
+from typing import Annotated, Callable
 from urllib.parse import urlencode, urlsplit
 import webbrowser
 
-from crypt4gh_recryptor_service.app import configure_user_cors
+from crypt4gh_recryptor_service.app import configure_user_cors, report_malformed_headers
 from crypt4gh_recryptor_service.config import UserKeycloakSettings, UserSettings
 from crypt4gh_recryptor_service.user import router
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 import httpx
+from pydantic import AfterValidator, BaseModel, Field, StrictFloat, StrictStr, ValidationError
 import uvicorn
+
+
+class CallbackQuery(BaseModel):
+    """The query of the sign-in redirect. Other parameters, such as the issuer, are ignored."""
+    state: str | None = None
+    code: str | None = None
+    error: str | None = None
+
+
+def _bearer(token_type: str) -> str:
+    if token_type.lower() != 'bearer':
+        raise ValueError('Not a bearer token')
+    return token_type
+
+
+class TokenResponse(BaseModel):
+    """The token endpoint response fields that the service uses."""
+    access_token: StrictStr = Field(min_length=1)
+    expires_in: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    token_type: Annotated[StrictStr, AfterValidator(_bearer)]
 
 
 class SignIn:
@@ -45,10 +66,8 @@ class SignIn:
             self.token = None
         return self.token
 
-    async def callback(self, request: Request, client: httpx.AsyncClient) -> None:
-        state = request.query_params.get('state')
-        code = request.query_params.get('code')
-        error = request.query_params.get('error')
+    async def callback(self, query: CallbackQuery, client: httpx.AsyncClient) -> None:
+        state, code, error = query.state, query.code, query.error
         if (not self.state or not state or not state.isascii() or
                 not secrets.compare_digest(state, self.state)):
             raise HTTPException(400, 'Invalid sign-in response')
@@ -71,23 +90,18 @@ class SignIn:
                     'code_verifier': verifier
                 })
             response.raise_for_status()
-            payload = response.json()
-            token, lifetime = payload['access_token'], payload['expires_in']
-            if (not isinstance(token, str) or not token or isinstance(lifetime, bool) or
-                    not isinstance(lifetime, (int, float)) or not math.isfinite(lifetime) or
-                    lifetime <= 0 or payload.get('token_type', '').lower() != 'bearer'):
-                raise ValueError('Invalid token response')
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            token = TokenResponse.model_validate_json(response.content)
+        except (httpx.HTTPError, ValidationError):
             raise HTTPException(502, 'Sign-in failed') from None
-        self.token = token
-        self.expires_at = exchange_started + lifetime
+        self.token = token.access_token
+        self.expires_at = exchange_started + token.expires_in
 
 
+@dataclass(frozen=True)
 class UserService:
-    def __init__(self, app: FastAPI, server: uvicorn.Server, sign_in: SignIn) -> None:
-        self.app = app
-        self.server = server
-        self.sign_in = sign_in
+    app: FastAPI
+    server: uvicorn.Server
+    sign_in: SignIn
 
 
 def create_service(settings: UserSettings, passphrase: str | None) -> UserService:
@@ -107,11 +121,13 @@ def create_service(settings: UserSettings, passphrase: str | None) -> UserServic
     app.state.private_key_passphrase = passphrase
     app.state.settings = settings
     configure_user_cors(app, settings.allowed_origins)
+    report_malformed_headers(app)
     app.include_router(router)
 
     @app.get(urlsplit(settings.keycloak.callback_url).path)
-    async def callback(request: Request) -> dict[str, str]:
-        await sign_in.callback(request, request.app.state.keycloak_client)
+    async def callback(request: Request, query: Annotated[CallbackQuery,
+                                                          Query()]) -> dict[str, str]:
+        await sign_in.callback(query, request.app.state.keycloak_client)
         return {'detail': 'Sign-in complete'}
 
     server_config = uvicorn.Config(

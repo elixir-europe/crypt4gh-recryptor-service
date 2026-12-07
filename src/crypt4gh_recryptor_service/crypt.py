@@ -1,6 +1,5 @@
 import asyncio
-from base64 import b64decode, b64encode
-from binascii import Error as BinasciiError
+from base64 import b64encode
 import json
 import os
 from pathlib import Path
@@ -19,9 +18,8 @@ from crypt4gh_recryptor_service.crypt_runner import (DECRYPTION_KEY_UNUSABLE,
 from crypt4gh_recryptor_service.key_text import KeypairMaterial
 from crypt4gh_recryptor_service.keypair_status import KeypairStatus
 from crypt4gh_recryptor_service.secret_sources import passphrase_variables
+from crypt4gh_recryptor_service.models import MALFORMED_HEADER_DETAIL
 from fastapi import HTTPException
-
-MALFORMED_HEADER_DETAIL = 'Malformed or undecryptable crypt4gh_header'
 
 # C4GH_LOG names a logging configuration that the library applies during key generation;
 # the library logs private key material at debug level.
@@ -44,13 +42,6 @@ class InvalidRunnerOutput(RuntimeError):
 
 def _malformed_header() -> HTTPException:
     return HTTPException(status_code=422, detail=MALFORMED_HEADER_DETAIL)
-
-
-def decode_header_payload(crypt4gh_header: str) -> bytes:
-    try:
-        return b64decode(crypt4gh_header)
-    except (BinasciiError, ValueError):
-        raise _malformed_header() from None
 
 
 def encode_header_payload(header: bytes) -> str:

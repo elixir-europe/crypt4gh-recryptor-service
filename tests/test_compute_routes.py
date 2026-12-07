@@ -16,7 +16,7 @@ from typing import Annotated, Any, Iterator, NamedTuple, NoReturn
 
 import crypt4gh.keys
 import crypt4gh_recryptor_service.compute as compute_module
-from crypt4gh_recryptor_service.app import get_private_key_passphrase
+from crypt4gh_recryptor_service.app import get_private_key_passphrase, report_malformed_headers
 from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service.compute_store import (ComputeStore, KeyPolicy, record_locator)
 from crypt4gh_recryptor_service.config import ServerMode, setup_files, VERSION
@@ -33,6 +33,7 @@ import pytest
 from crypt4gh_test_data import (encode_header,
                                 header_for,
                                 MALFORMED_HEADER_DETAIL,
+                                NON_STRICT_HEADERS,
                                 public_key_from_pem,
                                 public_key_pem,
                                 session_keys)
@@ -86,6 +87,7 @@ def client(tmp_path: Annotated[Path, pytest.fixture],
 
     public_app, internal_app = FastAPI(), FastAPI()
     public_app.include_router(compute_module.public_router)
+    report_malformed_headers(internal_app)
     internal_app.include_router(compute_module.internal_router)
     for app in (public_app, internal_app):
         app.dependency_overrides[compute_module.get_compute_store] = lambda: store
@@ -286,6 +288,24 @@ def test_malformed_header_is_422(client: Annotated[ComputeClients, pytest.fixtur
     key_id = client.issue(user_public_key)['crypt4gh_compute_keypair_id']
 
     response = client.post(route, json=_job_request(key_id, job_public_key, 'not-base64!!!'))
+
+    assert response.status_code == 422
+    assert response.json() == {'detail': MALFORMED_HEADER_DETAIL}
+    assert recryptions == []
+
+
+@pytest.mark.parametrize('header', NON_STRICT_HEADERS.values(), ids=NON_STRICT_HEADERS)
+@pytest.mark.parametrize('route', ['/recrypt_header_to_job_key', '/recrypt_header_to_user_key'])
+def test_header_that_is_not_strict_base64_is_422(client: Annotated[ComputeClients, pytest.fixture],
+                                                 recryptions: Annotated[list[Recryption],
+                                                                        pytest.fixture],
+                                                 user_public_key: Annotated[str, pytest.fixture],
+                                                 job_public_key: Annotated[str, pytest.fixture],
+                                                 route: str,
+                                                 header: str) -> None:
+    key_id = client.issue(user_public_key)['crypt4gh_compute_keypair_id']
+
+    response = client.post(route, json=_job_request(key_id, job_public_key, header))
 
     assert response.status_code == 422
     assert response.json() == {'detail': MALFORMED_HEADER_DETAIL}

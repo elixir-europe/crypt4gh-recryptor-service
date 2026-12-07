@@ -53,3 +53,15 @@ def readable_session_keys(crypt4gh_header: bytes, recipient: PrivateKey) -> list
 def session_keys(crypt4gh_header: str, recipient: PrivateKey) -> list[bytes]:
     """Return the session keys that the recipient can read from a base64 Crypt4GH header."""
     return readable_session_keys(base64.b64decode(crypt4gh_header), recipient)
+
+
+_PADDED = base64.b64encode(b'header-bytes!').decode('ascii')
+# Header text that a lenient base64 decoder accepts but strict base64 refuses: only the standard
+# alphabet, padding required and no white space.
+NON_STRICT_HEADERS = {
+    'line break': f'{_PADDED[:8]}\n{_PADDED[8:]}',
+    'space': f'{_PADDED[:8]} {_PADDED[8:]}',
+    'character outside the alphabet': f'{_PADDED[:8]}!{_PADDED[8:]}',
+    'missing padding': _PADDED.rstrip('='),
+    'empty': '',
+}

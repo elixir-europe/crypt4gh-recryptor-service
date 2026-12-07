@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 from crypt4gh_recryptor_service.app import get_private_key_passphrase, service_info
 from crypt4gh_recryptor_service.compute_auth import IntrospectionClaims, require_compute_token
@@ -11,11 +11,10 @@ from crypt4gh_recryptor_service.compute_store import (Claimant,
                                                       UnknownComputeKey)
 from crypt4gh_recryptor_service.config import ServerMode
 from crypt4gh_recryptor_service.crypt import (crypt4gh_generate_keypair_material,
-                                              crypt4gh_recrypt_header_with_key_material,
-                                              decode_header_payload,
-                                              encode_header_payload)
+                                              crypt4gh_recrypt_header_with_key_material)
 from crypt4gh_recryptor_service.key_text import canonical_public_key, KeypairMaterial
-from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
+from crypt4gh_recryptor_service.models import (ClaimConflictDetail,
+                                               ComputeKeyInfoParams,
                                                ComputeKeyInfoResponse,
                                                ComputeRecryptHeaderToJobKeyParams,
                                                ComputeRecryptHeaderToJobKeyResponse,
@@ -54,14 +53,11 @@ async def get_compute_key_info(
     try:
         issued = await store.issue(public_key, Claimant(issuer=identity.iss, subject=identity.sub))
     except ClaimConflict:
-        raise HTTPException(status_code=409, detail={'code': 'key_claim_conflict'}) from None
+        raise HTTPException(status_code=409, detail=ClaimConflictDetail().model_dump()) from None
     except ComputeStoreUnavailable:
         raise _store_unavailable() from None
-    return ComputeKeyInfoResponse(  # type: ignore
-        compute_public_key=issued.keypair.public_key,  # type: ignore
-        compute_keypair_id=issued.key_id,  # type: ignore
-        compute_keypair_expiration_date=issued.keypair.expiration,  # type: ignore
-    )
+    return ComputeKeyInfoResponse(
+        crypt4gh_compute_public_key=issued.keypair.public_key, **_key_info_fields(issued))
 
 
 @internal_router.post('/recrypt_header_to_job_key')
@@ -72,12 +68,10 @@ async def recrypt_header_to_job_key(
 ) -> ComputeRecryptHeaderToJobKeyResponse:
     issued = await _resolve_or_raise(store, params.compute_keypair_id)
     header = await _recrypt(issued, params.header, params.job_public_key, passphrase)
-    return ComputeRecryptHeaderToJobKeyResponse(  # type: ignore
-        header=header,  # type: ignore
-        compute_public_key=issued.keypair.public_key,  # type: ignore
-        compute_keypair_id=issued.key_id,  # type: ignore
-        compute_keypair_expiration_date=issued.keypair.expiration,  # type: ignore
-    )
+    return ComputeRecryptHeaderToJobKeyResponse(
+        crypt4gh_header=header,
+        crypt4gh_compute_public_key=issued.keypair.public_key,
+        **_key_info_fields(issued))
 
 
 @internal_router.post('/recrypt_header_to_user_key')
@@ -88,11 +82,15 @@ async def recrypt_header_to_user_key(
 ) -> ComputeRecryptHeaderToUserKeyResponse:
     issued = await _resolve_or_raise(store, params.compute_keypair_id)
     header = await _recrypt(issued, params.header, issued.user_public_key, passphrase)
-    return ComputeRecryptHeaderToUserKeyResponse(
-        header=header,  # type: ignore
-        compute_keypair_id=issued.key_id,  # type: ignore
-        compute_keypair_expiration_date=issued.keypair.expiration,  # type: ignore
-    )
+    return ComputeRecryptHeaderToUserKeyResponse(crypt4gh_header=header, **_key_info_fields(issued))
+
+
+def _key_info_fields(issued: IssuedKey) -> dict[str, Any]:
+    """The compute key pair fields that every compute response has."""
+    return {
+        'crypt4gh_compute_keypair_id': issued.key_id,
+        'crypt4gh_compute_keypair_expiration_date': issued.keypair.expiration,
+    }
 
 
 async def _resolve_or_raise(store: ComputeStore, key_id: str) -> IssuedKey:
@@ -107,13 +105,14 @@ async def _resolve_or_raise(store: ComputeStore, key_id: str) -> IssuedKey:
 
 
 async def _recrypt(issued: IssuedKey,
-                   header: str,
+                   header: bytes,
                    encryption_public_key: str,
-                   passphrase: str | None) -> str:
-    """Recrypt the header from the compute key to the encryption key; return it as base64."""
-    recrypted = await crypt4gh_recrypt_header_with_key_material(
-        decode_header_payload(header), issued.keypair.material, encryption_public_key, passphrase)
-    return encode_header_payload(recrypted)
+                   passphrase: str | None) -> bytes:
+    """Recrypt the header from the compute key to the encryption key."""
+    return await crypt4gh_recrypt_header_with_key_material(header,
+                                                           issued.keypair.material,
+                                                           encryption_public_key,
+                                                           passphrase)
 
 
 def _store_unavailable() -> HTTPException:

@@ -233,12 +233,43 @@ The user approved this plan and the recommendations of all five open questions o
 - Refactor checkpoint: the suite was green before (688 passed) and after (691 passed). The
   real-OpenBao suite passed (15 tests).
 
+### Slice 4
+
+- `Crypt4ghHeader` in `models.py` decodes `crypt4gh_header` strictly during request validation
+  (standard alphabet, padding required, no white space) and writes bytes as base64. Request and
+  response models hold the header as `bytes`; `decode_header_payload` is gone.
+  `report_malformed_headers` in `app.py` gives a header validation error the 422 body
+  `{"detail": "Malformed or undecryptable crypt4gh_header"}`, without the header. The user app
+  and the internal compute app use it. `MALFORMED_HEADER_DETAIL` moved to `models.py`.
+- `KeypairId` and `ExpirationDate` are shared field types. The expiration date is a `datetime`
+  in the models and is written with `to_iso`.
+- `ClaimConflictDetail` (and `ClaimConflictResponse`) are shared by `compute.py` and
+  `exchange.py`. `exchange.py` reads the compute response with `model_validate_json`, and reads
+  the user public key before the request.
+- `TokenResponse` and `CallbackQuery` in `user_server.py` replace the hand-written checks. A
+  check showed that the model refuses the same token responses as before (a boolean, text, zero,
+  an infinite or too large lifetime, an empty or non-text token, a missing or other token type).
+- The responses are built with the alias names, and `_key_info_fields(issued)` gives the shared
+  compute fields, so the 15 `type: ignore` comments are gone. mypy now has 5 errors, all missing
+  library stubs. `UserService` is a frozen dataclass. `require_user_sign_in` reads
+  `app.state.sign_in` directly.
+- Tests first: a header with a line break, a space, a character outside the alphabet, or an
+  empty header got a result other than the 422 body before the change (12 failures on the two
+  compute routes and the user route). Missing padding was already refused; its test passed
+  before.
+- **Deviation:** an empty `crypt4gh_header` now gets the 422 body above. Before, it got FastAPI's
+  validation body, also with status 422.
+- `test_compute_routes.py` builds its own apps, so it calls `report_malformed_headers`. Slice 6
+  moves it to the production factories.
+- Refactor checkpoint: the suite was green after the strict decoding (706 passed) and after the
+  structural changes (706 passed).
+
 ## Progress
 
 - [x] 1. Layering and names
 - [x] 2. Stored records and the OpenBao client
 - [x] 3. Runner boundary and user-mode recryption
-- [ ] 4. HTTP API models
+- [x] 4. HTTP API models
 - [ ] 5. Compute wiring
 - [ ] 6. Tests
 - [ ] 7. Type checking

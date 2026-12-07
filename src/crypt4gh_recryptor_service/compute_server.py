@@ -6,7 +6,7 @@ from functools import partial
 import ssl
 from typing import AsyncIterator, Callable
 
-from crypt4gh_recryptor_service.app import create_app
+from crypt4gh_recryptor_service.app import create_app, report_malformed_headers
 from crypt4gh_recryptor_service.compute import (generate_compute_keypair,
                                                 internal_router,
                                                 public_router)
@@ -73,6 +73,7 @@ def _internal_app(store: ComputeStore, passphrase: str) -> FastAPI:
     app = FastAPI(
         docs_url=None, redoc_url=None, openapi_url=None, lifespan=_internal_lifespan(store))
     app.state.private_key_passphrase = passphrase
+    report_malformed_headers(app)
     app.include_router(internal_router)
     return app
 

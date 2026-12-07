@@ -1,14 +1,35 @@
 from collections.abc import Sequence
 
 from crypt4gh_recryptor_service.config import ServerMode, validate_allowed_origins, VERSION
-from crypt4gh_recryptor_service.models import InfoResponse
+from crypt4gh_recryptor_service.models import (InfoResponse,
+                                               MALFORMED_HEADER_DETAIL,
+                                               MALFORMED_HEADER_ERROR)
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.responses import Response
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import Lifespan
 
 
 def create_app(lifespan: Lifespan[FastAPI]) -> FastAPI:
     return FastAPI(lifespan=lifespan)
+
+
+async def _request_validation_error(request: Request, exc: Exception) -> Response:
+    """Give a header that is not strict base64 the same 422 body as an undecryptable one.
+
+    The body does not repeat the header.
+    """
+    assert isinstance(exc, RequestValidationError)
+    if any(error['type'] == MALFORMED_HEADER_ERROR for error in exc.errors()):
+        return JSONResponse(status_code=422, content={'detail': MALFORMED_HEADER_DETAIL})
+    return await request_validation_exception_handler(request, exc)
+
+
+def report_malformed_headers(fastapi_app: FastAPI) -> None:
+    fastapi_app.add_exception_handler(RequestValidationError, _request_validation_error)
 
 
 def configure_user_cors(fastapi_app: FastAPI, allowed_origins: Sequence[str]) -> None:

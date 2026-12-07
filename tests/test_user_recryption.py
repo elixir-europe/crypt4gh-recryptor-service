@@ -18,7 +18,11 @@ from fastapi.testclient import TestClient
 from nacl.public import PrivateKey
 import pytest
 
-from crypt4gh_test_data import header_for, public_key_pem, session_keys
+from crypt4gh_test_data import (header_for,
+                                MALFORMED_HEADER_DETAIL,
+                                NON_STRICT_HEADERS,
+                                public_key_pem,
+                                session_keys)
 from key_material import write_crypt4gh_private_key, write_crypt4gh_public_key
 from scripted_terminal import ScriptedTerminal
 from service_settings import user_settings
@@ -64,6 +68,17 @@ def test_recryption_before_sign_in_is_rejected(
         '/recrypt_header', json={'crypt4gh_header': header_for(public_key, os.urandom(32))})
 
     assert response.status_code == 401
+
+
+@pytest.mark.parametrize('header', NON_STRICT_HEADERS.values(), ids=NON_STRICT_HEADERS)
+def test_header_that_is_not_strict_base64_is_422(app: Annotated[FastAPI, pytest.fixture],
+                                                 header: str) -> None:
+    app.dependency_overrides[user.require_user_sign_in] = lambda: 'test-token'
+    with TestClient(app) as client:
+        response = client.post('/recrypt_header', json={'crypt4gh_header': header})
+
+    assert response.status_code == 422
+    assert response.json() == {'detail': MALFORMED_HEADER_DETAIL}
 
 
 def _files(directory: Path) -> dict[Path, bytes]:
