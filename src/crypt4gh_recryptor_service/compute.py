@@ -23,7 +23,7 @@ from crypt4gh_recryptor_service.models import (ComputeKeyInfoParams,
                                                ComputeRecryptHeaderToUserKeyParams,
                                                ComputeRecryptHeaderToUserKeyResponse,
                                                InfoResponse)
-from crypt4gh_recryptor_service.passphrase import get_private_key_passphrase
+from crypt4gh_recryptor_service.secret_sources import get_private_key_passphrase
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 public_router = APIRouter()

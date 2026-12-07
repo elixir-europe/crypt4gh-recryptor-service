@@ -11,7 +11,7 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service import user
 from crypt4gh_recryptor_service.config import ServerMode, UserSettings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
-from crypt4gh_recryptor_service.passphrase import configured_passphrase, passphrase_variable
+from crypt4gh_recryptor_service.secret_sources import configured_passphrase, passphrase_variable
 from crypt4gh_recryptor_service.user_keys import prepare_user_keys
 from crypt4gh_recryptor_service.user_server import create_service
 from fastapi import FastAPI

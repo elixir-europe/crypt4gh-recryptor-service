@@ -12,9 +12,9 @@ from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                SettingsError,
                                                setup_files,
                                                UserSettings)
-from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
-                                                   PassphraseSourceError,
-                                                   require_compute_passphrase)
+from crypt4gh_recryptor_service.secret_sources import (configured_passphrase,
+                                                       require_compute_passphrase,
+                                                       SecretSourceError)
 from crypt4gh_recryptor_service.terminal import ControllingTerminal
 from crypt4gh_recryptor_service.user_keys import prepare_user_keys, UserKeys, UserKeyStartupError
 import typer
@@ -43,7 +43,7 @@ def _configured(mode: ServerMode, kind: type[SettingsT]) -> SettingsT:
 def _compute_passphrase(passphrase_path: Path | None) -> str:
     try:
         passphrase = require_compute_passphrase(passphrase_path)
-    except PassphraseSourceError as error:
+    except SecretSourceError as error:
         _fail(f'{error} Compute mode does not ask for the passphrase.')
     typer.echo(passphrase.report())
     return passphrase.value
@@ -53,7 +53,7 @@ def _user_keys(settings: UserSettings) -> UserKeys:
     try:
         configured = configured_passphrase(ServerMode.USER, settings.keys.passphrase_path)
         return asyncio.run(prepare_user_keys(settings, configured, ControllingTerminal()))
-    except (PassphraseSourceError, UserKeyStartupError) as error:
+    except (SecretSourceError, UserKeyStartupError) as error:
         _fail(str(error))
 
 

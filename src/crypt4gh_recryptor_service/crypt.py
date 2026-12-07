@@ -11,7 +11,7 @@ from crypt4gh_recryptor_service.crypt_runner import (DECRYPTION_KEY_UNUSABLE,
                                                      HEADER_UNREADABLE,
                                                      KEYPAIR_MISMATCH)
 from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
-from crypt4gh_recryptor_service.passphrase import passphrase_variables
+from crypt4gh_recryptor_service.secret_sources import passphrase_variables
 from fastapi import HTTPException
 
 MALFORMED_HEADER_DETAIL = 'Malformed or undecryptable crypt4gh_header'

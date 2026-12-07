@@ -235,10 +235,22 @@ Refactor checkpoint: the test helpers take flat settings keyed by the dotted fie
 environment names from the models. Formatter output that flake8 refused became named constants
 and type aliases. The default suite and flake8 pass after the checkpoint.
 
+### Slice 3
+
+`secret_sources.py` replaces `passphrase.py`. The module is not named `secrets`, because that
+name hides the standard library module. It holds the environment, file, terminal and OpenBao
+sources and the three chains. `Passphrase`, `PassphraseSource` and `PassphraseSourceError` became
+`Secret`, `SecretSource` and `SecretSourceError`. The terminal source gives one typed secret; the
+retry loop that checks each attempt against the key stays in `user_keys`. The OpenBao source takes
+any object with `read_secret`, so that the module and `openbao.py` do not import each other.
+
+The tests changed only in names, except one new check: a passphrase typed at the terminal is
+reported as coming from the terminal. That check failed when the source named another origin.
+
 ## Progress
 
 - [x] 1. `/info`
 - [x] 2. Settings models, sources, strict names and the YAML file
-- [ ] 3. Secrets module
+- [x] 3. Secrets module
 - [ ] 4. User key files
 - [ ] 5. Documentation

@@ -22,7 +22,7 @@ from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                UserSettings,
                                                working_dir_variable,
                                                YAML_FILE)
-from crypt4gh_recryptor_service.passphrase import passphrase_variable
+from crypt4gh_recryptor_service.secret_sources import passphrase_variable
 from crypt4gh_recryptor_service.settings_types import StrictModel
 import pytest
 import yaml

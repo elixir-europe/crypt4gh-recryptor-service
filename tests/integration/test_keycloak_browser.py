@@ -21,7 +21,7 @@ import crypt4gh.keys
 from crypt4gh_recryptor_service import user_server
 from crypt4gh_recryptor_service.config import ServerMode
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
-from crypt4gh_recryptor_service.passphrase import passphrase_variable
+from crypt4gh_recryptor_service.secret_sources import passphrase_variable
 import httpx
 from nacl.public import PrivateKey
 import pytest

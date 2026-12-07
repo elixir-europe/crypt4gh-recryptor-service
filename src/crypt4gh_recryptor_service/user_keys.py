@@ -11,7 +11,9 @@ from pathlib import Path
 from crypt4gh_recryptor_service.config import ServerMode, UserSettings
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh_inspect_keypair
 from crypt4gh_recryptor_service.keypair_status import KeyPairStatus
-from crypt4gh_recryptor_service.passphrase import Passphrase, unattended_sources_guidance
+from crypt4gh_recryptor_service.secret_sources import (from_terminal,
+                                                       Secret,
+                                                       unattended_sources_guidance)
 from crypt4gh_recryptor_service.terminal import Terminal, TerminalInputError
 
 MAX_PASSPHRASE_ATTEMPTS = 3
@@ -39,8 +41,7 @@ class UserKeys:
     passphrase: str | None = field(repr=False)
 
 
-async def prepare_user_keys(settings: UserSettings,
-                            configured: Passphrase | None,
+async def prepare_user_keys(settings: UserSettings, configured: Secret | None,
                             terminal: Terminal) -> UserKeys:
     private_key, public_key = settings.user_private_key_path, settings.user_public_key_path
     present = [path for path in (private_key, public_key) if os.path.lexists(path)]
@@ -91,7 +92,7 @@ def _warn_unencrypted(private_key: Path) -> None:
 
 async def _validate(private_key: Path,
                     public_key: Path,
-                    configured: Passphrase | None,
+                    configured: Secret | None,
                     terminal: Terminal) -> str | None:
     if configured is not None:
         return await _validate_with_configured(private_key, public_key, configured)
@@ -107,11 +108,11 @@ async def _validate(private_key: Path,
             f'The user private key {private_key} is encrypted, and no terminal is attached to '
             f'ask for its passphrase. {unattended_sources_guidance(ServerMode.USER)}')
     for _ in range(MAX_PASSPHRASE_ATTEMPTS):
-        typed = terminal.read_secret(PASSPHRASE_PROMPT)
-        status = await _inspect(private_key, public_key, typed)
+        typed = from_terminal(terminal, PASSPHRASE_PROMPT)
+        status = await _inspect(private_key, public_key, typed.value)
         if status is KeyPairStatus.UNLOCKED_MATCHING:
-            print('Using the private key passphrase from the terminal.')
-            return typed
+            print(typed.report())
+            return typed.value
         if status not in (KeyPairStatus.COULD_NOT_UNLOCK, KeyPairStatus.PASSPHRASE_REQUIRED):
             raise _unusable(status, private_key, public_key)
         terminal.write('Could not unlock the user private key with this passphrase.')
@@ -120,7 +121,7 @@ async def _validate(private_key: Path,
 
 
 async def _validate_with_configured(private_key: Path, public_key: Path,
-                                    configured: Passphrase) -> str | None:
+                                    configured: Secret) -> str | None:
     status = await _inspect(private_key, public_key, configured.value)
     if status is KeyPairStatus.UNENCRYPTED_MATCHING:
         _warn_unencrypted(private_key)
@@ -145,7 +146,7 @@ def _confirmed(answer: str) -> bool:
 
 async def _generate(private_key: Path,
                     public_key: Path,
-                    configured: Passphrase | None,
+                    configured: Secret | None,
                     terminal: Terminal,
                     comment: str) -> str | None:
     if not terminal.available():

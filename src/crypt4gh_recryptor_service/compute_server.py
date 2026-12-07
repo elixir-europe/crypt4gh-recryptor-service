@@ -16,15 +16,13 @@ from crypt4gh_recryptor_service.config import ComputeKeycloakSettings, ComputeSe
 from crypt4gh_recryptor_service.openbao import OpenBaoKv, OpenBaoUnavailable
 from crypt4gh_recryptor_service.passphrase_check import (check_compute_passphrase,
                                                          PassphraseCheckFailed)
+from crypt4gh_recryptor_service.secret_sources import keycloak_client_secret
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from fastapi import FastAPI
 from pydantic import SecretStr
 from starlette.types import Lifespan
 import uvicorn
-
-KEYCLOAK_SECRET_PATH = 'keycloak'
-KEYCLOAK_SECRET_FIELD = 'client_secret'
 
 
 def _trust_pinned_certificate_only(certificate: x509.Certificate,
@@ -117,7 +115,7 @@ def _key_policy(settings: ComputeSettings) -> KeyPolicy:
 
 async def _keycloak_client_secret(kv: OpenBaoKv) -> SecretStr:
     try:
-        return SecretStr(await kv.read_secret(KEYCLOAK_SECRET_PATH, KEYCLOAK_SECRET_FIELD))
+        return SecretStr((await keycloak_client_secret(kv)).value)
     except OpenBaoUnavailable:
         raise ComputeStartupError(
             'Unable to read the Keycloak client secret from OpenBao') from None

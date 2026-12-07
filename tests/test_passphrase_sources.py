@@ -10,12 +10,12 @@ from pathlib import Path
 from typing import Annotated
 
 from crypt4gh_recryptor_service.config import environment_name, ServerMode
-from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
-                                                   get_private_key_passphrase,
-                                                   passphrase_variable,
-                                                   PassphraseSource,
-                                                   PassphraseSourceError,
-                                                   require_compute_passphrase)
+from crypt4gh_recryptor_service.secret_sources import (configured_passphrase,
+                                                       get_private_key_passphrase,
+                                                       passphrase_variable,
+                                                       require_compute_passphrase,
+                                                       SecretSource,
+                                                       SecretSourceError)
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 import pytest
@@ -56,7 +56,7 @@ def test_environment_variable_comes_before_the_passphrase_file(
 
     assert passphrase is not None
     assert passphrase.value == 'from-environment'
-    assert passphrase.source is PassphraseSource.ENVIRONMENT
+    assert passphrase.source is SecretSource.ENVIRONMENT
 
 
 def test_passphrase_file_is_used_without_the_environment_variable(
@@ -68,7 +68,7 @@ def test_passphrase_file_is_used_without_the_environment_variable(
 
     assert passphrase is not None
     assert passphrase.value == 'from-file'
-    assert passphrase.source is PassphraseSource.FILE
+    assert passphrase.source is SecretSource.FILE
 
 
 def test_empty_environment_variable_is_a_configured_source(
@@ -79,7 +79,7 @@ def test_empty_environment_variable_is_a_configured_source(
 
     assert passphrase is not None
     assert passphrase.value == ''
-    assert passphrase.source is PassphraseSource.ENVIRONMENT
+    assert passphrase.source is SecretSource.ENVIRONMENT
 
 
 @pytest.mark.parametrize('value', ['from-environment', ''])
@@ -145,7 +145,7 @@ def test_compute_refuses_an_empty_passphrase(tmp_path: Annotated[Path, pytest.fi
                                              configure) -> None:
     passphrase_file = configure(monkeypatch, tmp_path)
 
-    with pytest.raises(PassphraseSourceError) as excinfo:
+    with pytest.raises(SecretSourceError) as excinfo:
         require_compute_passphrase(passphrase_file)
 
     assert 'empty' in str(excinfo.value)
@@ -156,7 +156,7 @@ def test_no_configured_source_gives_no_passphrase() -> None:
 
 
 def test_compute_requires_a_configured_source_with_guidance() -> None:
-    with pytest.raises(PassphraseSourceError) as excinfo:
+    with pytest.raises(SecretSourceError) as excinfo:
         require_compute_passphrase(None)
     assert COMPUTE_VARIABLE in str(excinfo.value)
     assert COMPUTE_PATH_VARIABLE in str(excinfo.value)
@@ -211,7 +211,7 @@ def test_unusable_passphrase_file_fails_without_revealing_its_content(
     passphrase_file = tmp_path / 'passphrase'
     make_file(passphrase_file)
 
-    with pytest.raises(PassphraseSourceError) as excinfo:
+    with pytest.raises(SecretSourceError) as excinfo:
         configured_passphrase(ServerMode.USER, passphrase_file)
 
     assert str(passphrase_file) in str(excinfo.value)

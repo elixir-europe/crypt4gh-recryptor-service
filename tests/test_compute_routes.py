@@ -24,9 +24,9 @@ from crypt4gh_recryptor_service.compute_store import (ComputeKeypair,
                                                       record_locator)
 from crypt4gh_recryptor_service.config import ServerMode, setup_files, VERSION
 from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
-from crypt4gh_recryptor_service.passphrase import (get_private_key_passphrase,
-                                                   passphrase_variable,
-                                                   require_compute_passphrase)
+from crypt4gh_recryptor_service.secret_sources import (get_private_key_passphrase,
+                                                       passphrase_variable,
+                                                       require_compute_passphrase)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import httpx

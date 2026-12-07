@@ -34,7 +34,7 @@ from crypt4gh_recryptor_service.compute_auth import require_compute_token
 from crypt4gh_recryptor_service.compute_store import ComputeStore, KeyPolicy
 from crypt4gh_recryptor_service.config import ServerMode, setup_files
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
-from crypt4gh_recryptor_service.passphrase import configured_passphrase, passphrase_variable
+from crypt4gh_recryptor_service.secret_sources import configured_passphrase, passphrase_variable
 from crypt4gh_recryptor_service.user_server import create_service
 from fastapi import FastAPI
 from fastapi.testclient import TestClient

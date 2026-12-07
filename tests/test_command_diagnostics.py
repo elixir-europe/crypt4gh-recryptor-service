@@ -10,7 +10,7 @@ from typing import Annotated, Any
 
 import crypt4gh.keys
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair, crypt4gh_recrypt_header
-from crypt4gh_recryptor_service.passphrase import passphrase_variables
+from crypt4gh_recryptor_service.secret_sources import passphrase_variables
 from nacl.public import PrivateKey
 import pytest
 

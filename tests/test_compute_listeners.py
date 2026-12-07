@@ -20,8 +20,8 @@ from typing import Annotated, cast, Iterator, NamedTuple
 
 from crypt4gh_recryptor_service import compute_server
 from crypt4gh_recryptor_service.config import ComputeSettings, environment_name, ServerMode
-from crypt4gh_recryptor_service.passphrase import passphrase_variable
 from crypt4gh_recryptor_service.passphrase_check import check_compute_passphrase, CHECK_RECORD_PATH
+from crypt4gh_recryptor_service.secret_sources import passphrase_variable
 import httpx
 from nacl.public import PrivateKey
 import pytest

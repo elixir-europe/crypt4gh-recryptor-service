@@ -24,8 +24,8 @@ from typing import Annotated, cast, Iterator, NamedTuple
 
 from crypt4gh_recryptor_service.compute_server import compute_servers, ComputeStartupError
 from crypt4gh_recryptor_service.config import ComputeSettings, ServerMode
-from crypt4gh_recryptor_service.passphrase import passphrase_variable
 from crypt4gh_recryptor_service.passphrase_check import CHECK_RECORD_PATH
+from crypt4gh_recryptor_service.secret_sources import passphrase_variable
 from cryptography.hazmat.primitives import serialization
 import httpx
 from nacl.public import PrivateKey

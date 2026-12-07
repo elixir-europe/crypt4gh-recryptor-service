@@ -9,6 +9,7 @@ import re
 from typing import Any, AsyncIterator
 
 from crypt4gh_recryptor_service.config import OpenBaoSettings
+from crypt4gh_recryptor_service.secret_sources import openbao_token, SecretSourceError
 import httpx
 
 OPENBAO_TIMEOUT_SECS = 5
@@ -125,12 +126,9 @@ class OpenBaoKv:
     def _headers(self) -> dict[str, str]:
         # Read the file for every request, so that an agent can renew or replace the token.
         try:
-            token = self._config.token_path.read_text().strip()
-        except (OSError, UnicodeError):
+            return {'X-Vault-Token': openbao_token(self._config.token_path)}
+        except SecretSourceError:
             raise OpenBaoUnavailable from None
-        if not token:
-            raise OpenBaoUnavailable
-        return {'X-Vault-Token': token}
 
     @staticmethod
     def _written_version(response: httpx.Response) -> int:

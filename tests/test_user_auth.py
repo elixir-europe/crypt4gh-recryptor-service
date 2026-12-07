@@ -35,7 +35,7 @@ from crypt4gh_recryptor_service.config import (environment_name,
                                                UserSettings,
                                                VERSION)
 from crypt4gh_recryptor_service.crypt import crypt4gh_generate_keypair
-from crypt4gh_recryptor_service.passphrase import passphrase_variable
+from crypt4gh_recryptor_service.secret_sources import passphrase_variable
 from crypt4gh_recryptor_service.user_keys import CONSENT_PROMPT
 from cryptography.hazmat.primitives import serialization
 import httpx
