@@ -97,7 +97,8 @@ class Settings(BaseSettings):
         # a validation error that does not say which file to change. legacy_secrets imports this
         # module, so import it here.
         from crypt4gh_recryptor_service.legacy_secrets import reject_legacy_passphrases
-        reject_legacy_passphrases(kwargs.get('server_mode', type(self)._default_server_mode()))
+        reject_legacy_passphrases(
+            ServerMode(kwargs.get('server_mode', type(self)._default_server_mode())))
         super().__init__(**kwargs)
         self._environ_vars = dict(self._pending_environ_vars)
         self._overridden_by_environ_vars = {}

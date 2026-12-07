@@ -348,6 +348,13 @@ def test_settings_load_with_a_stored_passphrase_names_the_file_without_revealing
     assert SECRET not in message
 
 
+@pytest.mark.parametrize('mode', MODES)
+def test_settings_accept_the_mode_as_its_string_value(mode: ServerMode) -> None:
+    settings = SETTINGS_CLASSES[mode](server_mode=mode.value)
+
+    assert settings.server_mode == mode.value
+
+
 # The real commands
 
 
