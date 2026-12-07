@@ -42,8 +42,10 @@ def _read_answer(fd: int) -> str:
         if not chunk:
             raise TerminalInputError('The terminal input ended before an answer was given.')
         data += chunk
+    # Some terminals end a line with CR LF. Remove one CR, as for the passphrase file.
+    answer = data[:-2] if data.endswith(b'\r\n') else data[:-1]
     try:
-        return data[:-1].decode('utf-8')
+        return answer.decode('utf-8')
     except UnicodeDecodeError:
         raise TerminalInputError('The answer is not UTF-8 text.') from None
 
