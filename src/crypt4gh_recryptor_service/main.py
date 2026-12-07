@@ -1,9 +1,8 @@
 import asyncio
-from pathlib import Path
 from typing import cast, NoReturn
 
 from crypt4gh_recryptor_service import compute_server
-from crypt4gh_recryptor_service.cert import generate_uvicorn_ssl_cert_options, setup_ssl_cert
+from crypt4gh_recryptor_service.cert import setup_ssl_cert
 from crypt4gh_recryptor_service.config import (ComputeSettings,
                                                get_settings,
                                                ServerMode,
@@ -15,7 +14,6 @@ from crypt4gh_recryptor_service.passphrase import (configured_passphrase,
                                                    require_compute_passphrase)
 from crypt4gh_recryptor_service.terminal import ControllingTerminal
 from crypt4gh_recryptor_service.user_keys import prepare_user_keys, UserKeys, UserKeyStartupError
-from crypt4gh_recryptor_service.util import run_in_subprocess
 from pydantic import ValidationError
 import typer
 
@@ -64,7 +62,8 @@ def _serve_user(settings: UserSettings, passphrase: str | None) -> None:
 
 
 def _setup_and_run(server_mode: ServerMode) -> None:
-    # Before the first settings load, which fails on a stored passphrase and shows it.
+    # Settings loads also reject a stored passphrase. Check first, so that the command ends
+    # with the guidance and no traceback.
     try:
         reject_legacy_passphrases(server_mode)
     except LegacySecretError as error:
@@ -73,29 +72,18 @@ def _setup_and_run(server_mode: ServerMode) -> None:
     settings = get_settings(server_mode)
 
     # Passphrase and key checks come before TLS setup, so that they fail before mkcert runs.
-    if server_mode == ServerMode.COMPUTE:
-        passphrase = _compute_passphrase(settings.private_key_passphrase_file)
-        if settings.use_https:
-            setup_ssl_cert(settings)
-        _serve_compute(cast(ComputeSettings, settings), passphrase)
-        return
-
-    if server_mode == ServerMode.USER:
-        user_settings = cast(UserSettings, settings)
-        keys = _user_keys(user_settings)
-        if settings.use_https:
-            setup_ssl_cert(settings)
-        _serve_user(user_settings, keys.passphrase)
-        return
-
-    if settings.use_https:
-        setup_ssl_cert(settings)
-    run_in_subprocess(
-        f'uvicorn --host {settings.host} --port {settings.port} '
-        f"{generate_uvicorn_ssl_cert_options(settings)}"
-        f"{'--reload ' if settings.dev_mode else '--workers 4 '}"
-        f'--app-dir {Path(__file__).parent} {server_mode.value}:app',
-        verbose=settings.dev_mode)
+    match server_mode:
+        case ServerMode.COMPUTE:
+            passphrase = _compute_passphrase(settings.private_key_passphrase_file)
+            if settings.use_https:
+                setup_ssl_cert(settings)
+            _serve_compute(cast(ComputeSettings, settings), passphrase)
+        case ServerMode.USER:
+            user_settings = cast(UserSettings, settings)
+            keys = _user_keys(user_settings)
+            if settings.use_https:
+                setup_ssl_cert(settings)
+            _serve_user(user_settings, keys.passphrase)
 
 
 @app.command()

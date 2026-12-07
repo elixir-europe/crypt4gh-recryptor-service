@@ -37,14 +37,6 @@ PinnedClientCertificate = Annotated[x509.Certificate,
                                     PlainValidator(_load_pinned_client_certificate)]
 
 
-def generate_uvicorn_ssl_cert_options(settings: Settings) -> str:
-    if settings.use_https:
-        return f'--ssl-certfile {settings.certfile_path} ' \
-               f'--ssl-keyfile {settings.keyfile_path} '
-    else:
-        return ''
-
-
 def setup_ssl_cert(settings: Settings) -> tuple[Path, Path]:
     run_in_subprocess('mkcert -install', verbose=True)
     certfile_path = settings.certfile_path
