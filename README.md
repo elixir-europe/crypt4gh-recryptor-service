@@ -7,11 +7,76 @@ Install mkcert (https://github.com/FiloSottile/mkcert), e.g.:
 `brew install mkcert`
 
 For local TLS trust, CA-key risks and possible future alternatives, see
-[TLS and mkcert](docs/tls-and-mkcert.md).
+[TLS and mkcert](docs/tls-and-mkcert.md). At each start with HTTPS, the service runs
+`mkcert -install`. It creates the leaf certificate and its private key in `certs/` if either file is
+missing. It then sets both files to mode `0600`, so that only the service's user can read them.
 
 Install crypt4gh-recryptor-service
 
 `pip install crypt4gh-recryptor-service`
+
+## Private key passphrase
+
+The passphrase unlocks the encrypted private keys of the service. The service never reads it from
+`c4gh_config.yml` or from a `.env` file. It never writes the passphrase to a file.
+
+### Passphrase sources
+
+At startup, the service uses the first source that is configured, in this order:
+
+1. The environment variable `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE`.
+2. A protected file. Give its path in the `private_key_passphrase_file` setting, or in the
+   environment variable `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE_FILE`. The path is configuration and
+   can be in `c4gh_config.yml`. The file content is the secret.
+3. User mode only: a prompt at the terminal. Compute mode never asks for the passphrase.
+
+The service reports which source it uses, but not the passphrase. If the selected source cannot be
+read, startup stops. In user mode, startup also stops if the passphrase does not unlock the user
+private key. The service does not try the next source. Compute mode does not check the passphrase
+against existing compute keys at startup.
+
+After the service reads the environment variable, it removes the variable from its own process
+environment. Code that runs later in the service, and processes that the service starts, cannot
+read it there. The removal does not remove the value from the place that set it, for example a shell
+history, a script or a process manager's configuration.
+
+The passphrase file must be UTF-8 text. The service removes one final line break (LF or CRLF), and
+keeps all other characters, including spaces. You must restrict access to the file and to its
+directories. The service does not check the owner or the permissions of the file.
+
+The service keeps the passphrase in memory while it runs. A person who can inspect the running
+process can possibly read it.
+
+### An empty environment variable
+
+If `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE` is set but empty, the service uses an empty passphrase.
+It does not use the file or the prompt. With an empty passphrase:
+
+- An existing unencrypted user private key loads. The service shows a warning that the key is
+  unencrypted.
+- An existing encrypted user private key does not load, and startup stops.
+- User mode does not generate a new user key pair, and startup stops.
+- Compute mode generates new compute keys without encryption, and shows no warning.
+
+To use the file or the prompt, remove the variable from the environment. Do not set it to an empty
+value.
+
+### Migration from earlier versions
+
+Earlier versions read the passphrase from the `private_key_passphrase` setting in `c4gh_config.yml`
+and from `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE` in `.env`. They wrote a known default passphrase to
+`c4gh_config.yml` if you did not choose one. Now, if either file holds the passphrase, startup stops
+in both modes, also when another source is configured. The service does not use, show or change the
+stored value. To continue:
+
+1. Note the value. Keys made by an earlier version need this same passphrase, also if it is the
+   earlier default value.
+2. Remove the `private_key_passphrase` line from `c4gh_config.yml`, or remove the
+   `C4GH_RECRYPTOR_PRIVATE_KEY_PASSPHRASE` line from `.env`.
+3. Give the same passphrase through the environment variable or the protected file. In user mode,
+   you can also type it at the prompt.
+
+Other settings can stay in `.env`.
 
 ## Setup and run - User mode
 
@@ -33,7 +98,8 @@ the listener and registered URI match this default. Otherwise, set it to the reg
 the listener. The callback must use HTTPS, match the registered URI exactly, and use the path
 `/auth/callback` or `/auth/callback/`. Set these values in
 `c4gh_recryptor_user/c4gh_config.yml`, `.env`, or environment variables with the
-`C4GH_RECRYPTOR_` prefix. Optional `keycloak_ca` and `compute_ca` settings name CA bundle files;
+`C4GH_RECRYPTOR_` prefix. The private key passphrase is an exception: see
+[Private key passphrase](#private-key-passphrase). Optional `keycloak_ca` and `compute_ca` settings name CA bundle files;
 without them, the service uses system CAs. Keep `use_https` enabled.
 
 `crypt4gh-recryptor-service user`
@@ -43,6 +109,30 @@ recryption. Restart the service to sign in again after the token expires. If the
 open a browser, it prints the sign-in URL once to standard output. This URL contains the PKCE
 state and remains useful only while that sign-in is pending. If standard output goes to a file,
 the file retains the URL.
+
+### User key pair
+
+The user key pair is `c4gh_recryptor_user/user_keys/user_key.priv` and `user_key.pub`. Before the
+service starts, it checks the pair. The service never changes or replaces existing key files.
+
+- If both files exist, the service checks that the private key matches the public key. If the
+  private key is encrypted and no passphrase source is configured, the service asks for the
+  passphrase at the terminal. You have three attempts. Without a terminal, startup stops and tells
+  you how to configure a source.
+- If the private key is unencrypted, the service starts and shows a warning. Anyone who gets a copy
+  of the file can use the key.
+- If only one of the two files exists, startup stops. Restore the missing file, or move the remaining
+  file away.
+- If both files are missing, the service asks at the terminal if it can generate a new pair. A new
+  pair cannot decrypt data that was encrypted for an earlier user key. Without a terminal, startup
+  stops. If a passphrase source is configured, the new private key uses that passphrase. If not, the
+  service asks you for a new passphrase two times. Save it in a password manager: you must give it
+  each time the service starts. If you give no passphrase, the service asks you to confirm an
+  unencrypted key.
+
+User mode does not use a `compute_keys` directory. Earlier versions created a
+`c4gh_recryptor_user/compute_keys` directory. The service does not remove it. You can remove it
+manually.
 
 ### Optional Keycloak browser acceptance test
 
@@ -112,6 +202,10 @@ URLs, tokens, codes, PKCE state, private keys, or compute headers. Browser histo
 
 `crypt4gh-recryptor-service compute`
 
+Compute mode needs the passphrase from the environment variable or the protected file. It never asks
+for it at the terminal. If no source is configured, startup stops. See
+[Private key passphrase](#private-key-passphrase).
+
 The first authenticated request for a valid user public key binds that key to the token's issuer
 and subject. Later requests for the same key must use that identity. The service stores the claims
 in `compute_keys/claim_registry.json` and uses `compute_keys/claim_registry.lock` for coordination.
@@ -151,6 +245,7 @@ configured:
 
 Set each as an environment variable prefixed with `C4GH_RECRYPTOR_` (e.g.
 `C4GH_RECRYPTOR_KEYCLOAK_CLIENT_SECRET`), in `.env`, or in `c4gh_recryptor_compute/c4gh_config.yml`.
+Do not put the private key passphrase in `.env` or in `c4gh_config.yml`.
 Prefer the environment or `.env` for `keycloak_client_secret`. `use_https` must remain `true`.
 
 ### Pulsar credential and job isolation risk
