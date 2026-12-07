@@ -9,6 +9,19 @@ design. Do not do them again in the later refactoring.
 `code-quality-review` branch, in commits `b403781` to the commit that marks them done here. Each
 item below says if a part of it remains.
 
+**Main refactoring result:** the other findings are done on the `main-refactoring` branch. The
+[main refactoring plan](../plans/2026-12-07-main-refactoring.md) has the notes for each slice.
+These items are done in a different way:
+
+- The runner input and the runner output (`KeypairMaterial`) are frozen dataclasses, not pydantic
+  models. The user decided that pydantic models are for HTTP APIs only.
+- `ComputeKeys` holds the store and the passphrase. The compute routes use `get_compute_keys`, so
+  `get_compute_store` was renamed first and then removed.
+- `committed_write` in `openbao.py` is the shared "write, then read again" helper that the
+  findings call `create_or_read`.
+- Strict header decoding also gives an empty header the 422 body above. Before, it got FastAPI's
+  validation body.
+
 **Scope:** All code on `main` at `75d6d22`, including tests. The review focused on refactoring,
 DRY, clean code, descriptive names, test coverage, Python types and pydantic models at API
 boundaries. Line numbers refer to `75d6d22`.
@@ -236,6 +249,35 @@ All items are done on the branch.
   plain `{host}` is accepted now.
 - `main.py` repeated the settings error handling for each mode; one helper now handles both.
 - The `setup_files` docstring says that startup uses `configure` and that tests use `setup_files`.
+
+## Review of the main refactoring branch (2026-12-07)
+
+A review of `main-refactoring` against `main` found these items. All are done on the branch.
+
+- `StoredDatetime` used pydantic's datetime parsing, which reads a number as text, such as
+  `'1700000000'`, as a Unix time. A stored expiration of that form was accepted. Stored dates are
+  now parsed with `datetime.fromisoformat`, as before the refactoring, and a corruption test has
+  the case.
+- For a missing field, FastAPI's default 422 body repeats the whole request body, which can hold
+  the header. This was also true on `main`. The validation error handler, now
+  `handle_validation_errors`, removes the input from each error, and a test checks both compute
+  recryption routes.
+- The branch added six isort failures, and `main` had one isort failure and one yapf failure.
+  isort and yapf now pass on `src` and `tests`.
+- `public_app` let production code build an app without token introspection. The introspector
+  is now required; the in-process test apps pass a null one.
+- The lifespan state name `'compute_keys'` was written in three places. `COMPUTE_KEYS_STATE` now
+  names it.
+- `ComputeStore.resolve` built a claim record path itself. One helper now builds the path from a
+  locator.
+- `test_unusable_stored_keypair_fails_closed_as_server_error` branched on its parameter. It now
+  takes setup functions and expects `UnusableComputeKey`.
+- This record did not say which findings the branch had done. The status at the top now says it.
+
+The clean-code review also suggested to split two long functions. `ComputeStore.issue` now gets
+the usable current pair from `_usable_current_pair_id`. `crypt_runner._run` stays as it is: it
+is a `match` with one short case for each runner operation, and a split would add indirection
+without making it clearer.
 
 ## Key reading in the runner (for the crypt4gh library update)
 

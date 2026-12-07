@@ -235,9 +235,8 @@ class ComputeStore:
             record = ClaimRecord.from_data(stored.data, locator)
             if record.claimant != claimant:
                 raise ClaimConflict
-            current_id = record.current_pair_id
-            if current_id is not None and self._policy.is_usable(record.pairs[current_id],
-                                                                 self._clock()):
+            current_id = self._usable_current_pair_id(record)
+            if current_id is not None:
                 return self._issued(locator, record, current_id, record.pairs[current_id])
             pair_id, candidate = secrets.token_hex(16), await self._new_keypair()
             if await self._committed(path,
@@ -245,6 +244,14 @@ class ComputeStore:
                                      stored.version):
                 return self._issued(locator, record, pair_id, candidate)
         raise ComputeStoreUnavailable
+
+    def _usable_current_pair_id(self, record: ClaimRecord) -> str | None:
+        """The current pair ID, if the pair still meets the minimum remaining lifetime."""
+        current_id = record.current_pair_id
+        if current_id is None or not self._policy.is_usable(record.pairs[current_id],
+                                                            self._clock()):
+            return None
+        return current_id
 
     async def resolve(self, key_id: str) -> IssuedKey:
         """Resolve an issued ID that still meets the minimum remaining lifetime."""
