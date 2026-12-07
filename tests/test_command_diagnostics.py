@@ -32,7 +32,8 @@ def _assert_private_exec(observed: list[tuple[tuple[Any, ...], dict[str, str] | 
         assert not passphrase_variables() & set(environment)
 
 
-def test_key_generation_keeps_passphrase_out_of_process_and_diagnostics(
+@pytest.mark.anyio
+async def test_key_generation_keeps_passphrase_out_of_process_and_diagnostics(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         capsys: Annotated[pytest.CaptureFixture[str], pytest.fixture]) -> None:
@@ -40,7 +41,7 @@ def test_key_generation_keeps_passphrase_out_of_process_and_diagnostics(
     private_path = tmp_path / 'compute.priv'
     public_path = tmp_path / 'compute.pub'
 
-    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test'))
+    await crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test')
 
     captured = capsys.readouterr()
     _assert_private_exec(observed, captured.out + captured.err)
@@ -50,7 +51,8 @@ def test_key_generation_keeps_passphrase_out_of_process_and_diagnostics(
         MARKER.encode() not in path.read_bytes() for path in tmp_path.rglob('*') if path.is_file())
 
 
-def test_key_generation_does_not_apply_an_inherited_crypt4gh_logging_configuration(
+@pytest.mark.anyio
+async def test_key_generation_does_not_apply_an_inherited_crypt4gh_logging_configuration(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         capfd: Annotated[pytest.CaptureFixture[str], pytest.fixture]) -> None:
@@ -59,7 +61,7 @@ def test_key_generation_does_not_apply_an_inherited_crypt4gh_logging_configurati
     private_path = tmp_path / 'compute.priv'
     public_path = tmp_path / 'compute.pub'
 
-    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test'))
+    await crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test')
 
     private_hex = crypt4gh.keys.get_private_key(private_path, lambda: MARKER).hex()
     captured = capfd.readouterr()
@@ -68,14 +70,15 @@ def test_key_generation_does_not_apply_an_inherited_crypt4gh_logging_configurati
     assert not log_file.exists() or not secrets_in(log_file.read_text(), secrets)
 
 
-def test_recryption_keeps_passphrase_private_and_produces_usable_header(
+@pytest.mark.anyio
+async def test_recryption_keeps_passphrase_private_and_produces_usable_header(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         capsys: Annotated[pytest.CaptureFixture[str], pytest.fixture]) -> None:
     observed = observe_exec(monkeypatch)
     private_path = tmp_path / 'compute.priv'
     public_path = tmp_path / 'compute.pub'
-    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test'))
+    await crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test')
     observed.clear()
     capsys.readouterr()
 
@@ -86,8 +89,10 @@ def test_recryption_keeps_passphrase_private_and_produces_usable_header(
     compute_public = crypt4gh.keys.get_public_key(public_path)
     input_header = sealed_header(compute_public, session_key)
 
-    output_header = asyncio.run(
-        crypt4gh_recrypt_header(input_header, private_path, recipient_path.read_text(), MARKER))
+    output_header = await crypt4gh_recrypt_header(input_header,
+                                                  private_path,
+                                                  recipient_path.read_text(),
+                                                  MARKER)
 
     captured = capsys.readouterr()
     _assert_private_exec(observed, captured.out + captured.err)
@@ -96,12 +101,13 @@ def test_recryption_keeps_passphrase_private_and_produces_usable_header(
         MARKER.encode() not in path.read_bytes() for path in tmp_path.rglob('*') if path.is_file())
 
 
-def test_recryption_does_not_allocate_an_unreserved_output_path(
+@pytest.mark.anyio
+async def test_recryption_does_not_allocate_an_unreserved_output_path(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     private_path = tmp_path / 'compute.priv'
     public_path = tmp_path / 'compute.pub'
-    asyncio.run(crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test'))
+    await crypt4gh_generate_keypair(private_path, public_path, MARKER, 'test')
     recipient = PrivateKey.generate()
     recipient_path = tmp_path / 'recipient.pub'
     recipient_path.write_text(public_key_pem(recipient))
@@ -112,12 +118,15 @@ def test_recryption_does_not_allocate_an_unreserved_output_path(
         raise AssertionError('unreserved temporary output path')
 
     monkeypatch.setattr(tempfile, 'mktemp', reject_unreserved_path)
-    output = asyncio.run(
-        crypt4gh_recrypt_header(input_header, private_path, recipient_path.read_text(), MARKER))
+    output = await crypt4gh_recrypt_header(input_header,
+                                           private_path,
+                                           recipient_path.read_text(),
+                                           MARKER)
     assert readable_session_keys(output, recipient) == [session_key]
 
 
-def test_a_short_passphrase_does_not_remove_unrelated_variables(
+@pytest.mark.anyio
+async def test_a_short_passphrase_does_not_remove_unrelated_variables(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     # The passphrase is part of PATH. Only a value that equals the passphrase is withheld.
@@ -126,14 +135,15 @@ def test_a_short_passphrase_does_not_remove_unrelated_variables(
     assert short in os.environ['PATH']
     private_path = tmp_path / 'key.priv'
 
-    asyncio.run(crypt4gh_generate_keypair(private_path, tmp_path / 'key.pub', short, 'test'))
+    await crypt4gh_generate_keypair(private_path, tmp_path / 'key.pub', short, 'test')
 
     [(_args, environment)] = observed
     assert environment is not None and environment['PATH'] == os.environ['PATH']
     crypt4gh.keys.get_private_key(private_path, lambda: short)
 
 
-def test_runner_failure_reports_status_without_child_output_or_passphrase(
+@pytest.mark.anyio
+async def test_runner_failure_reports_status_without_child_output_or_passphrase(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         capsys: Annotated[pytest.CaptureFixture[str], pytest.fixture]) -> None:
@@ -150,8 +160,7 @@ def test_runner_failure_reports_status_without_child_output_or_passphrase(
 
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', failing_child)
     with pytest.raises(RuntimeError) as excinfo:
-        asyncio.run(
-            crypt4gh_generate_keypair(tmp_path / 'key.priv', tmp_path / 'key.pub', MARKER, 'test'))
+        await crypt4gh_generate_keypair(tmp_path / 'key.priv', tmp_path / 'key.pub', MARKER, 'test')
 
     captured = capsys.readouterr()
     rendered = ''.join(traceback.format_exception(excinfo.value)) + captured.out + captured.err

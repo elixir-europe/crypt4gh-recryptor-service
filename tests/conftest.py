@@ -48,3 +48,9 @@ def expired_client() -> bool:
 def tls(tmp_path: Annotated[Path, pytest.fixture],
         expired_client: Annotated[bool, pytest.fixture]) -> TlsMaterial:
     return create_tls_material(tmp_path, expired_client=expired_client)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    """Async tests (marked anyio) run on asyncio, as the service does."""
+    return 'asyncio'

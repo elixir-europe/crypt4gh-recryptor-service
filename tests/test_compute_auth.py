@@ -52,11 +52,6 @@ def _claims(**overrides: object) -> dict[str, object]:
 
 
 @pytest.fixture
-def anyio_backend() -> str:
-    return 'asyncio'
-
-
-@pytest.fixture
 def keycloak_config() -> ComputeKeycloakSettings:
     return _config()
 

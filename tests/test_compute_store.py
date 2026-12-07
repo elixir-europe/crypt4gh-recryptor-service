@@ -36,11 +36,6 @@ START = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 POLICY = KeyPolicy('cnk:', lifetime=timedelta(hours=2), minimum_remaining=timedelta(seconds=60))
 
 
-@pytest.fixture
-def anyio_backend() -> str:
-    return 'asyncio'
-
-
 class Generator:
     def __init__(self) -> None:
         self.calls = 0

@@ -284,7 +284,7 @@ The user approved this plan and the recommendations of all five open questions o
 - Refactor checkpoint: the suite was green before (706 passed) and after (707 passed). The
   listener tests and the real-OpenBao suite (15 tests) passed.
 
-### Slice 6 (in progress)
+### Slice 6
 
 - Part 1, shared constants: `claim_record_path` in `compute_store.py` is used by the store and
   the tests; the integration `_locator` is gone. `test_compute_store._path` stays an independent
@@ -328,7 +328,17 @@ The user approved this plan and the recommendations of all five open questions o
   `KvWriteResponse`, and reads write requests with `KvWriteRequest`. For this, `KvRecord` and
   `KvVersion` in `openbao.py` are public. `test_openbao_client.py` keeps literal JSON as the
   independent check. Suite: 709 passed.
-- Remaining: `anyio_backend` with async tests.
+- Part 7: `anyio_backend` is in `conftest.py`. In the six files that only run coroutines
+  (`test_command_diagnostics`, `test_compute_key_handoff`, `test_crypt_exit_codes`,
+  `test_key_inspection`, `test_openbao_client`, `test_passphrase_check`), the tests are async
+  tests marked `anyio`, and their helpers `_recrypt`, `_inspect`, `_run`, `_check`, `_failure`
+  and `_record_made_with` are async. Sync fixtures keep `asyncio.run`, because they run before
+  the test's event loop.
+- **Deviation:** the other files that use `asyncio.run` stay sync. Their tests also use a
+  `TestClient`, a server thread or a service subprocess, which are sync interfaces; an async
+  test would block its own event loop while it waits for them.
+- Test count: 709, the same as after part 5. No test changed its count except the split in part
+  5 (one test became two). With `-W error::RuntimeWarning`, no coroutine was left unawaited.
 
 ## Progress
 
@@ -337,5 +347,5 @@ The user approved this plan and the recommendations of all five open questions o
 - [x] 3. Runner boundary and user-mode recryption
 - [x] 4. HTTP API models
 - [x] 5. Compute wiring
-- [ ] 6. Tests
+- [x] 6. Tests
 - [ ] 7. Type checking

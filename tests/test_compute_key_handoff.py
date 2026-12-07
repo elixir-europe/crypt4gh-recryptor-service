@@ -50,14 +50,15 @@ def generated(tmp_path: Annotated[Path, pytest.fixture],
     return asyncio.run(crypt4gh_generate_keypair_material(MARKER, 'test'))
 
 
-def test_generated_keypair_is_returned_without_files_or_disclosure(
+@pytest.mark.anyio
+async def test_generated_keypair_is_returned_without_files_or_disclosure(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         capfd: Annotated[pytest.CaptureFixture[str], pytest.fixture]) -> None:
     monkeypatch.chdir(tmp_path)
     observed = _observe_exec(monkeypatch)
 
-    material = asyncio.run(crypt4gh_generate_keypair_material(MARKER, 'test'))
+    material = await crypt4gh_generate_keypair_material(MARKER, 'test')
 
     assert file_contents(tmp_path) == {}
     assert material.private_key.startswith('-----BEGIN CRYPT4GH PRIVATE KEY-----\n')
@@ -69,7 +70,8 @@ def test_generated_keypair_is_returned_without_files_or_disclosure(
         assert secret not in captured.out + captured.err
 
 
-def test_recryption_writes_no_file_and_keeps_keys_out_of_arguments(
+@pytest.mark.anyio
+async def test_recryption_writes_no_file_and_keeps_keys_out_of_arguments(
         tmp_path: Annotated[Path, pytest.fixture],
         generated: Annotated[KeypairMaterial, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
@@ -78,9 +80,8 @@ def test_recryption_writes_no_file_and_keeps_keys_out_of_arguments(
     header = sealed_header(public_key_from_pem(generated.public_key), session_key)
     observed = _observe_exec(monkeypatch)
 
-    out_header = asyncio.run(
-        crypt4gh_recrypt_header_with_key_material(
-            header, _keypair(generated), public_key_pem(job_key), passphrase=MARKER))
+    out_header = await crypt4gh_recrypt_header_with_key_material(
+        header, _keypair(generated), public_key_pem(job_key), passphrase=MARKER)
 
     assert readable_session_keys(out_header, job_key) == [session_key]
     assert file_contents(tmp_path) == {}
@@ -92,25 +93,25 @@ def test_recryption_writes_no_file_and_keeps_keys_out_of_arguments(
     assert MARKER not in captured.out + captured.err
 
 
-def test_header_for_another_pair_is_a_recryption_error(
+@pytest.mark.anyio
+async def test_header_for_another_pair_is_a_recryption_error(
         generated: Annotated[KeypairMaterial, pytest.fixture]) -> None:
     in_header = sealed_header(bytes(PrivateKey.generate().public_key), os.urandom(32))
 
     with pytest.raises(HTTPException) as error:
-        asyncio.run(
-            crypt4gh_recrypt_header_with_key_material(
-                in_header,
-                _keypair(generated),
-                public_key_pem(PrivateKey.generate()),
-                passphrase=MARKER))
+        await crypt4gh_recrypt_header_with_key_material(
+            in_header,
+            _keypair(generated),
+            public_key_pem(PrivateKey.generate()),
+            passphrase=MARKER)
 
     assert error.value.status_code == 422
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize('damage', ['wrong passphrase', 'mismatched public key'])
-def test_unusable_stored_keypair_fails_closed_as_server_error(generated: Annotated[KeypairMaterial,
-                                                                                   pytest.fixture],
-                                                              damage: str) -> None:
+async def test_unusable_stored_keypair_fails_closed_as_server_error(
+        generated: Annotated[KeypairMaterial, pytest.fixture], damage: str) -> None:
     in_header = sealed_header(public_key_from_pem(generated.public_key), os.urandom(32))
     keypair, passphrase = _keypair(generated), MARKER
     if damage == 'wrong passphrase':
@@ -120,21 +121,20 @@ def test_unusable_stored_keypair_fails_closed_as_server_error(generated: Annotat
             public_key=public_key_pem(PrivateKey.generate()), private_key=keypair.private_key)
 
     with pytest.raises(RuntimeError) as error:
-        asyncio.run(
-            crypt4gh_recrypt_header_with_key_material(
-                in_header, keypair, public_key_pem(PrivateKey.generate()), passphrase=passphrase))
+        await crypt4gh_recrypt_header_with_key_material(
+            in_header, keypair, public_key_pem(PrivateKey.generate()), passphrase=passphrase)
 
     assert not isinstance(error.value, HTTPException)
     assert generated.private_key not in str(error.value)
 
 
-def test_unusable_job_key_is_a_command_error_not_a_header_error(
+@pytest.mark.anyio
+async def test_unusable_job_key_is_a_command_error_not_a_header_error(
         generated: Annotated[KeypairMaterial, pytest.fixture]) -> None:
     in_header = sealed_header(public_key_from_pem(generated.public_key), os.urandom(32))
 
     with pytest.raises(CryptCommandError) as error:
-        asyncio.run(
-            crypt4gh_recrypt_header_with_key_material(
-                in_header, _keypair(generated), 'not a public key', passphrase=MARKER))
+        await crypt4gh_recrypt_header_with_key_material(
+            in_header, _keypair(generated), 'not a public key', passphrase=MARKER)
 
     assert error.value.exit_code == 2

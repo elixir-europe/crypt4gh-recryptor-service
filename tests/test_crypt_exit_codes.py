@@ -59,30 +59,33 @@ def _input_header(keypairs: Keypair, session_key: bytes) -> bytes:
     return sealed_header(compute_public, session_key)
 
 
-def _recrypt(keypairs: Keypair, input_header: bytes, decryption_key: Path,
-             encryption_key: Path) -> bytes:
-    return asyncio.run(
-        crypt4gh_recrypt_header(input_header,
-                                decryption_key,
-                                encryption_key.read_text(),
-                                PASSPHRASE))
+async def _recrypt(keypairs: Keypair,
+                   input_header: bytes,
+                   decryption_key: Path,
+                   encryption_key: Path) -> bytes:
+    return await crypt4gh_recrypt_header(input_header,
+                                         decryption_key,
+                                         encryption_key.read_text(),
+                                         PASSPHRASE)
 
 
-def test_recryption_of_a_usable_header_round_trips_the_session_key(
+@pytest.mark.anyio
+async def test_recryption_of_a_usable_header_round_trips_the_session_key(
         tmp_path: Annotated[Path, pytest.fixture], keypairs: Annotated[Keypair,
                                                                        pytest.fixture]) -> None:
     session_key = os.urandom(32)
     input_header = _input_header(keypairs, session_key)
 
-    output_header = _recrypt(keypairs,
-                             input_header,
-                             keypairs.compute_private,
-                             keypairs.recipient_public)
+    output_header = await _recrypt(keypairs,
+                                   input_header,
+                                   keypairs.compute_private,
+                                   keypairs.recipient_public)
 
     assert readable_session_keys(output_header, keypairs.recipient_private) == [session_key]
 
 
-def test_recryption_with_an_unusable_decryption_key_reports_422(
+@pytest.mark.anyio
+async def test_recryption_with_an_unusable_decryption_key_reports_422(
         tmp_path: Annotated[Path, pytest.fixture], keypairs: Annotated[Keypair,
                                                                        pytest.fixture]) -> None:
     # The decryption key path holds the *public* key, which cannot decrypt; the runner exits 1.
@@ -90,13 +93,14 @@ def test_recryption_with_an_unusable_decryption_key_reports_422(
     input_header = _input_header(keypairs, session_key)
 
     with pytest.raises(HTTPException) as excinfo:
-        _recrypt(keypairs, input_header, keypairs.compute_public, keypairs.recipient_public)
+        await _recrypt(keypairs, input_header, keypairs.compute_public, keypairs.recipient_public)
 
     assert excinfo.value.status_code == 422
     assert excinfo.value.detail == MALFORMED_HEADER_DETAIL
 
 
-def test_recryption_with_an_openssh_decryption_key_that_does_not_unlock_reports_422(
+@pytest.mark.anyio
+async def test_recryption_with_an_openssh_decryption_key_that_does_not_unlock_reports_422(
         tmp_path: Annotated[Path, pytest.fixture], keypairs: Annotated[Keypair,
                                                                        pytest.fixture]) -> None:
     # For an OpenSSH key, the library exits with status 2 when the passphrase does not unlock it.
@@ -106,26 +110,28 @@ def test_recryption_with_an_openssh_decryption_key_that_does_not_unlock_reports_
     input_header = _input_header(keypairs, os.urandom(32))
 
     with pytest.raises(HTTPException) as excinfo:
-        _recrypt(keypairs, input_header, openssh_private, keypairs.recipient_public)
+        await _recrypt(keypairs, input_header, openssh_private, keypairs.recipient_public)
 
     assert excinfo.value.status_code == 422
     assert excinfo.value.detail == MALFORMED_HEADER_DETAIL
 
 
-def test_recryption_of_a_malformed_header_reports_422(
+@pytest.mark.anyio
+async def test_recryption_of_a_malformed_header_reports_422(
         keypairs: Annotated[Keypair, pytest.fixture]) -> None:
     # The runner cannot parse the header and exits 3.
     with pytest.raises(HTTPException) as excinfo:
-        _recrypt(keypairs,
-                 b'not a Crypt4GH header',
-                 keypairs.compute_private,
-                 keypairs.recipient_public)
+        await _recrypt(keypairs,
+                       b'not a Crypt4GH header',
+                       keypairs.compute_private,
+                       keypairs.recipient_public)
 
     assert excinfo.value.status_code == 422
     assert excinfo.value.detail == MALFORMED_HEADER_DETAIL
 
 
-def test_recryption_with_an_unusable_encryption_key_propagates_the_command_error(
+@pytest.mark.anyio
+async def test_recryption_with_an_unusable_encryption_key_propagates_the_command_error(
         tmp_path: Annotated[Path, pytest.fixture], keypairs: Annotated[Keypair,
                                                                        pytest.fixture]) -> None:
     # An unusable encryption key exits 2, which the service does not call a malformed header.
@@ -135,7 +141,7 @@ def test_recryption_with_an_unusable_encryption_key_propagates_the_command_error
     bad_encryption.write_text('not a Crypt4GH public key')
 
     with pytest.raises(CryptCommandError) as excinfo:
-        _recrypt(keypairs, input_header, keypairs.compute_private, bad_encryption)
+        await _recrypt(keypairs, input_header, keypairs.compute_private, bad_encryption)
 
     assert excinfo.value.exit_code == 2
 
@@ -160,6 +166,7 @@ def _operations(tmp_path: Path) -> dict[str, Callable[[], Coroutine[Any, Any, An
     }
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize('operation',
                          [
                              'recrypt',
@@ -168,7 +175,7 @@ def _operations(tmp_path: Path) -> dict[str, Callable[[], Coroutine[Any, Any, An
                              'generate keypair material',
                              'inspect keypair'
                          ])
-def test_runner_that_cannot_start_is_a_server_error_not_a_header_error(
+async def test_runner_that_cannot_start_is_a_server_error_not_a_header_error(
         tmp_path: Annotated[Path, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture],
         operation: str) -> None:
@@ -178,17 +185,18 @@ def test_runner_that_cannot_start_is_a_server_error_not_a_header_error(
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', cannot_start)
 
     with pytest.raises(RuntimeError) as excinfo:
-        asyncio.run(_operations(tmp_path)[operation]())
+        await _operations(tmp_path)[operation]()
 
     assert type(excinfo.value) is RuntimeError
     assert str(excinfo.value).startswith('Unable to start Crypt4GH ')
     assert excinfo.value.__cause__ is None and excinfo.value.__suppress_context__
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     'output', [b'', b'not json', b'[]', b'{"public_key": "x"}'],
     ids=['empty', 'not JSON', 'list', 'no private key'])
-def test_invalid_generator_output_is_a_server_error_without_its_content(
+async def test_invalid_generator_output_is_a_server_error_without_its_content(
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture], output: bytes) -> None:
     async def runner(*args: Any, **kwargs: Any) -> bytes:
         return output
@@ -196,7 +204,7 @@ def test_invalid_generator_output_is_a_server_error_without_its_content(
     monkeypatch.setattr(crypt_module, '_run_crypt_runner', runner)
 
     with pytest.raises(RuntimeError) as excinfo:
-        asyncio.run(crypt4gh_generate_keypair_material(PASSPHRASE, 'test'))
+        await crypt4gh_generate_keypair_material(PASSPHRASE, 'test')
 
     assert str(excinfo.value) == 'Crypt4GH key generation returned invalid output'
     assert excinfo.value.__cause__ is None and excinfo.value.__suppress_context__

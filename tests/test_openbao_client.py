@@ -6,7 +6,6 @@ A refused write (OpenBaoUnavailable) was not committed. An uncertain write
 (OpenBaoUncertainWrite) may have been committed, so the store must read again.
 """
 
-import asyncio
 from collections.abc import Awaitable, Callable
 import json
 from pathlib import Path
@@ -81,10 +80,10 @@ def _write(kv: OpenBaoKv) -> Awaitable[Any]:
     return kv.write('claims/a', {}, 0)
 
 
-def _run(config: OpenBaoSettings,
-         openbao: RecordedOpenBao,
-         *calls: Call,
-         between: Callable[[], object] = lambda: None) -> Any:
+async def _run(config: OpenBaoSettings,
+               openbao: RecordedOpenBao,
+               *calls: Call,
+               between: Callable[[], object] = lambda: None) -> Any:
     """Make the calls on one client; run between() after each call."""
     async def call() -> Any:
         async with httpx.AsyncClient(
@@ -95,7 +94,7 @@ def _run(config: OpenBaoSettings,
                 between()
             return result
 
-    return asyncio.run(call())
+    return await call()
 
 
 def _assert_no_disclosure(error: BaseException) -> None:
@@ -103,32 +102,36 @@ def _assert_no_disclosure(error: BaseException) -> None:
     assert MARKER not in str(error) and TOKEN not in str(error)
 
 
-def test_read_returns_the_latest_version_and_sends_the_token(
+@pytest.mark.anyio
+async def test_read_returns_the_latest_version_and_sends_the_token(
         config: Annotated[OpenBaoSettings, pytest.fixture]) -> None:
     openbao = RecordedOpenBao(_data(3, {'field': 'value'}))
 
-    record = _run(config, openbao, _read)
+    record = await _run(config, openbao, _read)
 
     assert record == VersionedData(3, {'field': 'value'})
     assert openbao.paths() == [('GET', DATA_URL)]
     assert openbao.requests[0].headers['X-Vault-Token'] == TOKEN
 
 
-def test_read_is_absent_only_when_openbao_confirms_no_metadata(
+@pytest.mark.anyio
+async def test_read_is_absent_only_when_openbao_confirms_no_metadata(
         config: Annotated[OpenBaoSettings, pytest.fixture]) -> None:
     openbao = RecordedOpenBao(httpx.Response(404), httpx.Response(404))
 
-    assert _run(config, openbao, _read) is None
+    assert await _run(config, openbao, _read) is None
     assert openbao.paths() == [('GET', DATA_URL), ('GET', METADATA_URL)]
 
 
-def test_record_created_between_the_reads_is_read_again(
+@pytest.mark.anyio
+async def test_record_created_between_the_reads_is_read_again(
         config: Annotated[OpenBaoSettings, pytest.fixture]) -> None:
     openbao = RecordedOpenBao(httpx.Response(404), httpx.Response(200), _data(1, {}))
 
-    assert _run(config, openbao, _read) == VersionedData(1, {})
+    assert await _run(config, openbao, _read) == VersionedData(1, {})
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     'answers',
     [
@@ -140,15 +143,16 @@ def test_record_created_between_the_reads_is_read_again(
         pytest.param([httpx.ConnectError(MARKER)], id='unreachable'),
         pytest.param([httpx.ReadTimeout(MARKER)], id='timeout'),
     ])
-def test_read_that_does_not_confirm_a_record_or_its_absence_is_unavailable(
+async def test_read_that_does_not_confirm_a_record_or_its_absence_is_unavailable(
         config: Annotated[OpenBaoSettings, pytest.fixture], answers: list[Any]) -> None:
     with pytest.raises(OpenBaoUnavailable) as error:
-        _run(config, RecordedOpenBao(*answers), _read)
+        await _run(config, RecordedOpenBao(*answers), _read)
 
     assert not isinstance(error.value, OpenBaoUncertainWrite)
     _assert_no_disclosure(error.value)
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     'response',
     [
@@ -160,19 +164,21 @@ def test_read_that_does_not_confirm_a_record_or_its_absence_is_unavailable(
         pytest.param(_data('1', {}), id='version is a string'),
         pytest.param(_data(1, [MARKER]), id='record is a list'),
     ])
-def test_malformed_read_response_is_unavailable(config: Annotated[OpenBaoSettings, pytest.fixture],
-                                                response: httpx.Response) -> None:
+async def test_malformed_read_response_is_unavailable(config: Annotated[OpenBaoSettings,
+                                                                        pytest.fixture],
+                                                      response: httpx.Response) -> None:
     with pytest.raises(OpenBaoUnavailable) as error:
-        _run(config, RecordedOpenBao(response), _read)
+        await _run(config, RecordedOpenBao(response), _read)
 
     _assert_no_disclosure(error.value)
 
 
-def test_write_sends_check_and_set_and_returns_the_new_version(
+@pytest.mark.anyio
+async def test_write_sends_check_and_set_and_returns_the_new_version(
         config: Annotated[OpenBaoSettings, pytest.fixture]) -> None:
     openbao = RecordedOpenBao(_written(4))
 
-    assert _run(config, openbao, lambda kv: kv.write('claims/a', {'field': 'value'}, 3)) == 4
+    assert await _run(config, openbao, lambda kv: kv.write('claims/a', {'field': 'value'}, 3)) == 4
     assert openbao.paths() == [('POST', DATA_URL)]
     assert json.loads(openbao.requests[0].content) == {
         'options': {
@@ -183,6 +189,7 @@ def test_write_sends_check_and_set_and_returns_the_new_version(
     }
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     'answer, outcome',
     [
@@ -202,16 +209,17 @@ def test_write_sends_check_and_set_and_returns_the_new_version(
             httpx.Response(200, text=MARKER), OpenBaoUncertainWrite, id='response not JSON'),
         pytest.param(_written('4'), OpenBaoUncertainWrite, id='version is a string'),
     ])
-def test_write_outcome_says_whether_the_write_may_have_been_committed(
-        config: Annotated[OpenBaoSettings,
-                          pytest.fixture], answer: Any, outcome: type[Exception]) -> None:
+async def test_write_outcome_says_whether_the_write_may_have_been_committed(
+        config: Annotated[OpenBaoSettings, pytest.fixture], answer: Any,
+        outcome: type[Exception]) -> None:
     with pytest.raises((OpenBaoConflict, OpenBaoUnavailable)) as error:
-        _run(config, RecordedOpenBao(answer), _write)
+        await _run(config, RecordedOpenBao(answer), _write)
 
     assert type(error.value) is outcome
     _assert_no_disclosure(error.value)
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     'damage',
     [
@@ -221,48 +229,51 @@ def test_write_outcome_says_whether_the_write_may_have_been_committed(
         pytest.param(lambda token_file: token_file.write_bytes(b'\xff\xfe'), id='not text'),
     ])
 @pytest.mark.parametrize('call', [pytest.param(_read, id='read'), pytest.param(_write, id='write')])
-def test_unusable_token_file_sends_nothing_and_commits_nothing(config: Annotated[OpenBaoSettings,
-                                                                                 pytest.fixture],
-                                                               token_file: Annotated[
-                                                                   Path, pytest.fixture],
-                                                               damage: Callable[[Path], object],
-                                                               call: Call) -> None:
+async def test_unusable_token_file_sends_nothing_and_commits_nothing(
+        config: Annotated[OpenBaoSettings, pytest.fixture],
+        token_file: Annotated[Path, pytest.fixture],
+        damage: Callable[[Path], object],
+        call: Call) -> None:
     damage(token_file)
     openbao = RecordedOpenBao()
 
     with pytest.raises(OpenBaoUnavailable) as error:
-        _run(config, openbao, call)
+        await _run(config, openbao, call)
 
     assert type(error.value) is OpenBaoUnavailable
     assert openbao.requests == []
 
 
-def test_token_file_is_read_again_for_each_request(
+@pytest.mark.anyio
+async def test_token_file_is_read_again_for_each_request(
         config: Annotated[OpenBaoSettings,
                           pytest.fixture], token_file: Annotated[Path, pytest.fixture]) -> None:
     openbao = RecordedOpenBao(_data(1, {}), _data(1, {}))
-    _run(config, openbao, _read, _read, between=lambda: token_file.write_text('renewed-token\n'))
+    await _run(
+        config, openbao, _read, _read, between=lambda: token_file.write_text('renewed-token\n'))
 
     assert [request.headers['X-Vault-Token'] for request in openbao.requests
             ] == [TOKEN, 'renewed-token']
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize('path', ['', '../keycloak', 'claims/', '/claims/a', 'claims/a?x=1'])
-def test_record_path_outside_the_namespace_is_refused_before_any_request(
+async def test_record_path_outside_the_namespace_is_refused_before_any_request(
         config: Annotated[OpenBaoSettings, pytest.fixture], path: str) -> None:
     openbao = RecordedOpenBao()
 
     with pytest.raises(ValueError):
-        _run(config, openbao, lambda kv: kv.read(path))
+        await _run(config, openbao, lambda kv: kv.read(path))
 
     assert openbao.requests == []
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize('stored', [{}, {'client_secret': ''}, {'client_secret': 7}])
-def test_missing_or_unusable_secret_is_unavailable(config: Annotated[OpenBaoSettings,
-                                                                     pytest.fixture],
-                                                   stored: dict[str, Any]) -> None:
+async def test_missing_or_unusable_secret_is_unavailable(config: Annotated[OpenBaoSettings,
+                                                                           pytest.fixture],
+                                                         stored: dict[str, Any]) -> None:
     with pytest.raises(OpenBaoUnavailable):
-        _run(config,
-             RecordedOpenBao(_data(1, stored)),
-             lambda kv: kv.read_secret('keycloak', 'client_secret'))
+        await _run(config,
+                   RecordedOpenBao(_data(1, stored)),
+                   lambda kv: kv.read_secret('keycloak', 'client_secret'))
