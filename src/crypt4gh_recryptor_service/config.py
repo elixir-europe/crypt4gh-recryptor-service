@@ -508,14 +508,19 @@ def _check_yaml_keys(mode: ServerMode, path: Path, content: Mapping[str, Any]) -
 
 
 def describe_errors(mode: ServerMode, error: ValidationError) -> str:
-    """One line for each problem: the setting, its environment name and the reason."""
+    """One line for each problem: the location, the setting's environment name and the reason.
+
+    A problem of a whole section or of the whole configuration has no environment name.
+    """
     lines = []
-    sections = section_names(mode)
+    sections, settings = section_names(mode), set(field_paths(mode))
     for problem in error.errors():
         path = tuple(str(part) for part in problem['loc'])
         field = path[:2] if path and path[0] in sections else path[:1]
-        if field:
+        if field in settings:
             lines.append(f'{".".join(path)} ({environment_name(mode, field)}): {problem["msg"]}')
+        elif path:
+            lines.append(f'{".".join(path)}: {problem["msg"]}')
         else:
             lines.append(problem['msg'])
     return '\n'.join(lines)

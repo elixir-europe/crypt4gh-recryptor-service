@@ -218,5 +218,6 @@ A review of `code-quality-review` against `main` found these items. All are done
   so that `secret_sources.py` does not import FastAPI.
 - The trust test helper had the return type `Any`; it now has a protocol type.
 
-Open: a problem with a whole section, such as `keys: 5` in the YAML file, is reported with an
-environment name for the section (`C4GH_RECRYPTOR_COMPUTE_KEYS`) that does not exist.
+- A problem with a whole section, such as `keys: 5` in the YAML file, was reported with an
+  environment name for the section (`C4GH_RECRYPTOR_COMPUTE_KEYS`) that does not exist. Such a
+  problem now names only the section.

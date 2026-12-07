@@ -463,6 +463,17 @@ def test_unreadable_file_names_the_setting_without_its_content(tmp_path: TmpPath
     assert f'\n{setting} (' in message and MARKER not in message
 
 
+@pytest.mark.parametrize('mode', MODES)
+def test_section_that_is_not_a_mapping_is_named_without_an_environment_name(
+        tmp_path: TmpPath, required: Required, mode: ServerMode) -> None:
+    _write_yaml(tmp_path, mode, as_yaml_mapping(required[mode]) | {'keys': 5})
+
+    problems = _load_error(mode).splitlines()[1:]
+
+    [keys_problem] = [line for line in problems if line.startswith('keys')]
+    assert keys_problem.startswith('keys: Input should be a valid dictionary')
+
+
 @pytest.mark.parametrize('remaining', [3600, 7200], ids=['equal', 'longer'])
 def test_minimum_remaining_lifetime_must_be_shorter_than_the_lifetime(monkeypatch: MonkeyPatch,
                                                                       required: Required,
