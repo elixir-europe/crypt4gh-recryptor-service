@@ -1,4 +1,11 @@
-"""Start the real service commands with their settings removed and mkcert fenced off."""
+"""Start the real service commands with their settings removed and mkcert fenced off.
+
+A command that reaches TLS setup runs `mkcert -install`, which could create a CA and change the
+trust stores of the machine running the tests. A stand-in `mkcert` comes first on PATH instead,
+and CAROOT points into the test directory. The stand-in records each call. It accepts
+`-install` and does nothing, so a service with prepared certificates runs its full TLS setup. Any
+other call fails, so a command without certificates stops at TLS setup.
+"""
 
 import contextlib
 import fcntl
@@ -14,26 +21,44 @@ import time
 
 SERVICE_COMMAND = [sys.executable, '-m', 'crypt4gh_recryptor_service.main']
 
+_STAND_IN_DIRECTORY = 'fenced-tools'
+_STAND_IN = """#!/bin/sh
+echo "$*" >> '{log}'
+if [ "$*" = "-install" ]; then exit 0; fi
+echo "mkcert must not run in this test" >&2
+exit 97
+"""
 
-def service_environment(cwd: Path, extra: dict[str, str]) -> dict[str, str]:
-    """The service's environment without its settings, and with mkcert fenced off.
 
-    A command that reaches TLS setup runs `mkcert -install`, which could create a CA and change
-    the trust stores of the machine running the tests. A stand-in `mkcert` that always fails
-    comes first on PATH, and CAROOT points into the test directory.
-    """
-    stand_in = cwd / 'fenced-tools'
+def _calls_log(cwd: Path) -> Path:
+    return cwd / _STAND_IN_DIRECTORY / 'mkcert-calls'
+
+
+def fenced_environment(cwd: Path, environment: dict[str, str]) -> dict[str, str]:
+    """The environment with the mkcert stand-in first on PATH."""
+    stand_in = cwd / _STAND_IN_DIRECTORY
     stand_in.mkdir(exist_ok=True)
     mkcert = stand_in / 'mkcert'
-    mkcert.write_text('#!/bin/sh\necho "mkcert must not run in this test" >&2\nexit 97\n')
+    mkcert.write_text(_STAND_IN.format(log=_calls_log(cwd)))
     mkcert.chmod(0o755)
+    return environment | {
+        'PATH': f"{stand_in}{os.pathsep}{environment.get('PATH', os.environ['PATH'])}",
+        'CAROOT': str(cwd / 'fenced-caroot'),
+    }
+
+
+def mkcert_calls(cwd: Path) -> list[str]:
+    """The arguments of each mkcert call of a command that ran in cwd."""
+    log = _calls_log(cwd)
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def service_environment(cwd: Path, extra: dict[str, str]) -> dict[str, str]:
+    """The service's environment without its settings, and with mkcert fenced off."""
     environment = {
         name: value for name, value in os.environ.items() if not name.startswith('C4GH_')
     }
-    return environment | {
-        'PATH': f"{stand_in}{os.pathsep}{os.environ['PATH']}",
-        'CAROOT': str(cwd / 'fenced-caroot'),
-    } | extra
+    return fenced_environment(cwd, environment | extra)
 
 
 def run_service_command(mode: str,

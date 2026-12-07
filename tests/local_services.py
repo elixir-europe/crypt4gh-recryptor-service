@@ -22,13 +22,8 @@ import httpx
 import pytest
 import uvicorn
 
+from fenced_service import fenced_environment, SERVICE_COMMAND
 from tls_certificates import TlsMaterial
-
-# Starts a service command as its operator would, but keeps the test CA's server certificate
-# in place of the mkcert certificate that the command would otherwise create and install.
-SERVICE_LAUNCHER = ('from crypt4gh_recryptor_service import cert; '
-                    'cert.setup_ssl_cert = lambda settings: None; '
-                    'from crypt4gh_recryptor_service.main import app; app()')
 
 
 def free_port(*excluded: int) -> int:
@@ -64,12 +59,15 @@ def captured_output(capfd: pytest.CaptureFixture[str]) -> str:
 
 def start_service_command(working_dir: Path, mode: str, env: Mapping[str, str],
                           output: int | None) -> subprocess.Popen[bytes]:
-    return subprocess.Popen([sys.executable, '-c', SERVICE_LAUNCHER, mode],
-                            cwd=working_dir,
-                            env=dict(env),
-                            stdout=output,
-                            stderr=output,
-                            start_new_session=True)
+    """Start the real command with mkcert fenced off. The working directory must hold the test
+    server certificate, which the command keeps."""
+    return subprocess.Popen(
+        SERVICE_COMMAND + [mode],
+        cwd=working_dir,
+        env=fenced_environment(working_dir, dict(env)),
+        stdout=output,
+        stderr=output,
+        start_new_session=True)
 
 
 def stop_process_group(process: subprocess.Popen[bytes], timeout: float = 10) -> None:

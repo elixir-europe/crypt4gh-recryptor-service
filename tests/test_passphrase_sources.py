@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 import pytest
 import yaml
 
-from fenced_service import run_service_command, TerminalSession
+from fenced_service import mkcert_calls, run_service_command, TerminalSession
 from service_settings import as_environment, placeholder_settings, remove_variables
 from tls_certificates import TlsMaterial
 
@@ -320,7 +320,7 @@ def test_compute_command_with_an_empty_passphrase_stops_before_tls_setup(
 
     assert exit_code != 0
     assert 'empty' in output and COMPUTE_VARIABLE in output
-    assert 'mkcert must not run' not in output
+    assert mkcert_calls(tmp_path) == []
 
 
 def test_compute_command_never_prompts_and_needs_an_unattended_source(

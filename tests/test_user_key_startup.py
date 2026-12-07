@@ -470,7 +470,8 @@ def test_command_generates_an_encrypted_pair_through_a_real_terminal(tmp_path: P
         session.send(SECRET)
         session.expect(REPEAT_PASSPHRASE_PROMPT)
         session.send(SECRET)
-        # Key validation comes before TLS setup, where the fenced mkcert stops the command.
+        # Key validation comes before TLS setup. Without certificates, the fenced mkcert stops
+        # the command there.
         assert session.finish() != 0
     finally:
         session.close()

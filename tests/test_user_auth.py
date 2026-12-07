@@ -52,7 +52,6 @@ from local_services import (bound_to_process_streams,
                             HttpsTestServer,
                             RecordedLogs,
                             recording_logs,
-                            SERVICE_LAUNCHER,
                             serving_in_thread,
                             start_service_command,
                             stop_process_group,
@@ -684,9 +683,7 @@ def test_user_command_generates_the_user_keypair_after_consent(
             PASSPHRASE_VARIABLE: configured_passphrase, 'BROWSER': str(browser.command)
         })
     # Generation needs consent at the controlling terminal.
-    session = TerminalSession('user',
-                              tmp_path,
-                              environment, [sys.executable, '-c', SERVICE_LAUNCHER])
+    session = TerminalSession('user', tmp_path, environment)
     process = session.process
     try:
         session.expect(CONSENT_PROMPT)

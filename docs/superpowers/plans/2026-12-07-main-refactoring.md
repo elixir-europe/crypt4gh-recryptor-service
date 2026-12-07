@@ -307,8 +307,17 @@ The user approved this plan and the recommendations of all five open questions o
   `conftest.py` uses `is_settings_variable`. `crypt4gh_test_data.public_key_text` gives the PEM
   text for raw key bytes, and `key_material` uses it. Suite: 708 passed; real-OpenBao suite: 15
   passed.
-- Remaining: `MockOpenBao` replies from the KV models, the TLS fence choice, `anyio_backend` and
-  async tests, and the clean-code items.
+- Part 4, TLS fence (open question 4): the PATH stand-in in `fenced_service.py` is the one
+  mechanism. It records each call, accepts `-install` without an action and fails every other
+  call. `start_service_command` and `TerminalSession` start the real `main.py` command with it,
+  so a service with the test certificates runs its full TLS setup; `SERVICE_LAUNCHER`, which
+  replaced `setup_ssl_cert`, is gone. Tests that must stop before TLS setup now check that no
+  mkcert call was made (`mkcert_calls`), not that the stand-in's message is absent.
+  `test_tls_leaf_key.py` keeps its own stand-in: it calls `setup_ssl_cert` in the test process
+  and needs the files that mkcert makes. `/usr/bin/mkcert` exists here; after the runs,
+  `~/.local/share/mkcert` still does not exist. Suite: 708 passed; real-OpenBao suite: 15 passed.
+- Remaining: `MockOpenBao` replies from the KV models, `anyio_backend` and async tests, and the
+  clean-code items.
 
 ## Progress
 

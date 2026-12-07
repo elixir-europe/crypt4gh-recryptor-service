@@ -35,7 +35,7 @@ from compute_harness import (ACCESS_TOKEN,
                              request_compute_key,
                              serving_compute)
 from crypt4gh_test_data import header_for, public_key_from_pem, public_key_pem, session_keys
-from fenced_service import run_service_command
+from fenced_service import mkcert_calls, run_service_command
 from local_services import (bound_to_process_streams,
                             captured_output,
                             cors_preflight,
@@ -867,7 +867,7 @@ def test_openbao_failure_stops_compute_before_tls_setup(tmp_path: Annotated[Path
                                                         mock_openbao: Annotated[MockOpenBao,
                                                                                 pytest.fixture],
                                                         failure: str) -> None:
-    # The real command, without settings files or certificates; mkcert fails if it runs.
+    # The real command, without settings files or certificates.
     if failure == 'unreachable':
         mock_openbao.close()
         expected = 'Unable to read the Keycloak client secret from OpenBao'
@@ -879,7 +879,7 @@ def test_openbao_failure_stops_compute_before_tls_setup(tmp_path: Annotated[Path
 
     assert exit_code == 1
     assert expected in output
-    assert 'mkcert must not run' not in output
+    assert mkcert_calls(tmp_path) == []
     assert not list((tmp_path / 'c4gh_recryptor_compute' / 'certs').glob('*.pem'))
 
 

@@ -27,7 +27,7 @@ from crypt4gh_recryptor_service.settings_types import StrictModel
 import pytest
 import yaml
 
-from fenced_service import run_service_command
+from fenced_service import mkcert_calls, run_service_command
 from service_settings import as_environment, as_yaml_mapping, placeholder_settings, remove_variables
 from tls_certificates import TlsMaterial
 
@@ -361,7 +361,7 @@ def test_command_reports_settings_problems_before_tls_setup(tmp_path: TmpPath,
     assert exit_code == 1
     assert f'Invalid {mode.value} configuration:' in output
     assert 'port (' in output and 'keycloak.' in output
-    assert 'mkcert must not run' not in output
+    assert mkcert_calls(tmp_path) == []
     assert MARKER not in output
 
 
