@@ -6,28 +6,36 @@ concurrent service processes cannot change an established claim, expose an incom
 lose an issued pair. An unresolved or invalid state fails closed.
 """
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import re
 import secrets
-from typing import Any, Awaitable, Callable
+from typing import Annotated, Any, Awaitable, Callable, Literal
 
 from crypt4gh_recryptor_service.key_text import canonical_public_key, is_framed, KeypairMaterial
-from crypt4gh_recryptor_service.openbao import (KeyValueStore,
-                                                OpenBaoConflict,
+from crypt4gh_recryptor_service.openbao import (committed_write,
+                                                KeyValueStore,
                                                 OpenBaoUnavailable,
-                                                OpenBaoUncertainWrite,
                                                 VersionedData)
 from crypt4gh_recryptor_service.validators import to_iso
+from pydantic import (AfterValidator,
+                      AwareDatetime,
+                      BaseModel,
+                      BeforeValidator,
+                      ConfigDict,
+                      Field,
+                      model_validator,
+                      PlainSerializer,
+                      StringConstraints,
+                      ValidationError,
+                      ValidationInfo)
 
-SCHEMA_VERSION = 1
 CLAIMS_PATH = 'claims'
 MAX_ISSUE_ATTEMPTS = 5
+LOCATOR_CONTEXT = 'locator'
 _LOCATOR = r'[0-9a-f]{64}'
 _PAIR_ID = r'[0-9a-f]{32}'
-_RECORD_FIELDS = {'schema_version', 'user_public_key', 'claimant', 'pairs', 'current_pair_id'}
-_PAIR_FIELDS = {'public_key', 'private_key', 'expiration'}
 
 
 class ClaimConflict(Exception):
@@ -54,27 +62,111 @@ def record_locator(user_public_key: str) -> str:
     return sha256(user_public_key.encode('utf8')).hexdigest()
 
 
-@dataclass(frozen=True)
-class ComputeKeypair:
-    pair_id: str
-    public_key: str
-    private_key: str
-    expiration: datetime
+def _canonical(value: str) -> str:
+    if canonical_public_key(value) != value:
+        raise ValueError('Not in the canonical form')
+    return value
+
+
+def _non_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError('Blank')
+    return value
+
+
+def _private_key_text(value: str) -> str:
+    if not is_framed('PRIVATE', value):
+        raise ValueError('Not a Crypt4GH private key')
+    return value
+
+
+def _iso_text(value: object) -> object:
+    # A stored date is ISO 8601 text. A number is not a date here.
+    if not isinstance(value, (str, datetime)):
+        raise ValueError('Not ISO 8601 text')
+    return value
+
+
+CanonicalPublicKey = Annotated[str, AfterValidator(_canonical)]
+NonBlankStr = Annotated[str, AfterValidator(_non_blank)]
+PrivateKeyText = Annotated[NonBlankStr, AfterValidator(_private_key_text)]
+PairId = Annotated[str, StringConstraints(pattern=rf'^{_PAIR_ID}$')]
+StoredDatetime = Annotated[AwareDatetime,
+                           BeforeValidator(_iso_text),
+                           PlainSerializer(to_iso, return_type=str)]
+
+
+class _StoredModel(BaseModel):
+    """Part of a stored record: every field is required, and no other field is allowed."""
+    model_config = ConfigDict(extra='forbid', frozen=True, hide_input_in_errors=True)
+
+
+class Claimant(_StoredModel):
+    issuer: NonBlankStr
+    subject: NonBlankStr
+
+
+class ComputeKeypair(_StoredModel):
+    public_key: CanonicalPublicKey
+    private_key: PrivateKeyText = Field(repr=False)
+    expiration: StoredDatetime
 
     @property
     def material(self) -> KeypairMaterial:
         return KeypairMaterial(public_key=self.public_key, private_key=self.private_key)
 
 
-@dataclass(frozen=True)
-class Claimant:
-    issuer: str
-    subject: str
+class ClaimRecord(_StoredModel):
+    """The stored record of one user public key: its claimant and its compute key pairs."""
+    schema_version: Literal[1]
+    user_public_key: CanonicalPublicKey
+    claimant: Claimant
+    pairs: dict[PairId, ComputeKeypair]
+    current_pair_id: PairId | None
+
+    @classmethod
+    def first_claim(cls, user_public_key: str, claimant: Claimant) -> 'ClaimRecord':
+        return cls(
+            schema_version=1,
+            user_public_key=user_public_key,
+            claimant=claimant,
+            pairs={},
+            current_pair_id=None)
+
+    @classmethod
+    def from_data(cls, data: dict[str, Any], locator: str) -> 'ClaimRecord':
+        """Validate a stored record; raise InvalidRecord rather than accept any doubt."""
+        try:
+            return cls.model_validate(data, context={LOCATOR_CONTEXT: locator})
+        except ValidationError:
+            raise InvalidRecord from None
+
+    def to_data(self) -> dict[str, Any]:
+        return self.model_dump(mode='json')
+
+    @model_validator(mode='after')
+    def _consistent(self, info: ValidationInfo) -> 'ClaimRecord':
+        if (self.current_pair_id is None) != (not self.pairs):
+            raise ValueError('current_pair_id must be set exactly when there are pairs')
+        if self.current_pair_id is not None and self.current_pair_id not in self.pairs:
+            raise ValueError('current_pair_id must name a pair')
+        locator = (info.context or {}).get(LOCATOR_CONTEXT)
+        if locator is not None and record_locator(self.user_public_key) != locator:
+            raise ValueError('The record is stored under another locator')
+        return self
+
+    def with_current_pair(self, pair_id: str, keypair: ComputeKeypair) -> 'ClaimRecord':
+        return self.model_copy(update={
+            'pairs': self.pairs | {
+                pair_id: keypair
+            }, 'current_pair_id': pair_id
+        })
 
 
 @dataclass(frozen=True)
 class IssuedKey:
     key_id: str
+    pair_id: str
     keypair: ComputeKeypair
     user_public_key: str
 
@@ -96,88 +188,6 @@ class KeyPolicy:
 
     def is_usable(self, keypair: ComputeKeypair, now: datetime) -> bool:
         return keypair.expiration - now >= self.minimum_remaining
-
-
-@dataclass(frozen=True)
-class ClaimRecord:
-    user_public_key: str
-    claimant: Claimant
-    pairs: dict[str, ComputeKeypair] = field(default_factory=dict)
-    current_pair_id: str | None = None
-
-    @property
-    def current_pair(self) -> ComputeKeypair | None:
-        return self.pairs[self.current_pair_id] if self.current_pair_id else None
-
-    def with_current_pair(self, keypair: ComputeKeypair) -> 'ClaimRecord':
-        return replace(
-            self, pairs=self.pairs | {keypair.pair_id: keypair}, current_pair_id=keypair.pair_id)
-
-    def to_data(self) -> dict[str, Any]:
-        return {
-            'schema_version': SCHEMA_VERSION,
-            'user_public_key': self.user_public_key,
-            'claimant': {
-                'issuer': self.claimant.issuer, 'subject': self.claimant.subject
-            },
-            'pairs': {
-                pair_id: {
-                    'public_key': pair.public_key,
-                    'private_key': pair.private_key,
-                    'expiration': to_iso(pair.expiration),
-                } for pair_id, pair in self.pairs.items()
-            },
-            'current_pair_id': self.current_pair_id,
-        }
-
-    @classmethod
-    def from_data(cls, data: dict[str, Any], locator: str) -> 'ClaimRecord':
-        """Validate a stored record; raise InvalidRecord rather than accept any doubt."""
-        try:
-            return cls._from_data(data, locator)
-        except (KeyError, TypeError, ValueError, AttributeError):
-            raise InvalidRecord from None
-
-    @classmethod
-    def _from_data(cls, data: dict[str, Any], locator: str) -> 'ClaimRecord':
-        if set(data) != _RECORD_FIELDS or data['schema_version'] != SCHEMA_VERSION:
-            raise ValueError
-        user_public_key = data['user_public_key']
-        if (canonical_public_key(user_public_key) != user_public_key or
-                record_locator(user_public_key) != locator):
-            raise ValueError
-        claimant = Claimant(
-            _non_blank(data['claimant']['issuer']), _non_blank(data['claimant']['subject']))
-        if set(data['claimant']) != {'issuer', 'subject'}:
-            raise ValueError
-        pairs = {pair_id: _keypair(pair_id, pair) for pair_id, pair in data['pairs'].items()}
-        current_pair_id = data['current_pair_id']
-        if (current_pair_id is None) != (not pairs) or (current_pair_id is not None and
-                                                        current_pair_id not in pairs):
-            raise ValueError
-        return cls(user_public_key, claimant, pairs, current_pair_id)
-
-
-def _non_blank(value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError
-    return value
-
-
-def _keypair(pair_id: Any, data: Any) -> ComputeKeypair:
-    if not isinstance(pair_id, str) or not re.fullmatch(_PAIR_ID, pair_id):
-        raise ValueError
-    if set(data) != _PAIR_FIELDS:
-        raise ValueError
-    public_key, private_key = data['public_key'], data['private_key']
-    if canonical_public_key(public_key) != public_key:
-        raise ValueError
-    if not is_framed('PRIVATE', _non_blank(private_key)):
-        raise ValueError
-    expiration = datetime.fromisoformat(_non_blank(data['expiration']))
-    if expiration.tzinfo is None:
-        raise ValueError
-    return ComputeKeypair(pair_id, public_key, private_key, expiration)
 
 
 def _utc_now() -> datetime:
@@ -208,17 +218,21 @@ class ComputeStore:
         for _ in range(MAX_ISSUE_ATTEMPTS):
             stored = await self._read(path)
             if stored is None:
-                await self._committed(path, ClaimRecord(user_public_key, claimant), cas=0)
+                await self._committed(
+                    path, ClaimRecord.first_claim(user_public_key, claimant), cas=0)
                 continue
             record = ClaimRecord.from_data(stored.data, locator)
             if record.claimant != claimant:
                 raise ClaimConflict
-            current = record.current_pair
-            if current is not None and self._policy.is_usable(current, self._clock()):
-                return self._issued(locator, record, current)
-            candidate = await self._new_keypair()
-            if await self._committed(path, record.with_current_pair(candidate), stored.version):
-                return self._issued(locator, record, candidate)
+            current_id = record.current_pair_id
+            if current_id is not None and self._policy.is_usable(record.pairs[current_id],
+                                                                 self._clock()):
+                return self._issued(locator, record, current_id, record.pairs[current_id])
+            pair_id, candidate = secrets.token_hex(16), await self._new_keypair()
+            if await self._committed(path,
+                                     record.with_current_pair(pair_id, candidate),
+                                     stored.version):
+                return self._issued(locator, record, pair_id, candidate)
         raise ComputeStoreUnavailable
 
     async def resolve(self, key_id: str) -> IssuedKey:
@@ -233,7 +247,7 @@ class ComputeStore:
             raise UnknownComputeKey
         if not self._policy.is_usable(keypair, self._clock()):
             raise ExpiredComputeKey
-        return self._issued(locator, record, keypair)
+        return self._issued(locator, record, pair_id, keypair)
 
     async def _read(self, path: str) -> VersionedData | None:
         try:
@@ -244,21 +258,18 @@ class ComputeStore:
     async def _committed(self, path: str, record: ClaimRecord, cas: int) -> bool:
         """Return True only for a confirmed commit; False when a fresh read must decide."""
         try:
-            await self._kv.write(path, record.to_data(), cas)
-            return True
-        except (OpenBaoConflict, OpenBaoUncertainWrite):
-            return False
+            return await committed_write(self._kv, path, record.to_data(), cas)
         except OpenBaoUnavailable:
             raise ComputeStoreUnavailable from None
 
     async def _new_keypair(self) -> ComputeKeypair:
         material = await self._generate_keypair()
         return ComputeKeypair(
-            pair_id=secrets.token_hex(16),
             public_key=canonical_public_key(material.public_key),
             private_key=material.private_key,
             expiration=self._clock().replace(microsecond=0) + self._policy.lifetime)
 
-    def _issued(self, locator: str, record: ClaimRecord, keypair: ComputeKeypair) -> IssuedKey:
+    def _issued(self, locator: str, record: ClaimRecord, pair_id: str,
+                keypair: ComputeKeypair) -> IssuedKey:
         return IssuedKey(
-            self._policy.key_id(locator, keypair.pair_id), keypair, record.user_public_key)
+            self._policy.key_id(locator, pair_id), pair_id, keypair, record.user_public_key)

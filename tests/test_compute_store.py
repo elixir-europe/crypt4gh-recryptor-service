@@ -27,7 +27,7 @@ import pytest
 from crypt4gh_test_data import public_key_pem
 from openbao_double import InMemoryKv
 
-OWNER = Claimant('https://realm.test', 'user-a')
+OWNER = Claimant(issuer='https://realm.test', subject='user-a')
 POLICY = KeyPolicy('cnk:', lifetime=timedelta(hours=2), minimum_remaining=timedelta(seconds=60))
 START = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 
@@ -128,16 +128,16 @@ async def test_first_claim_records_owner_and_one_committed_pair_that_is_reused(
     assert repeat == first
     record = kv.latest(_path(user_key))
     assert record['claimant'] == {'issuer': OWNER.issuer, 'subject': OWNER.subject}
-    assert record['current_pair_id'] == first.keypair.pair_id
-    assert first.key_id == f'cnk:{record_locator(user_key)}.{first.keypair.pair_id}'
+    assert record['current_pair_id'] == first.pair_id
+    assert first.key_id == f'cnk:{record_locator(user_key)}.{first.pair_id}'
     assert first.keypair.expiration == START + POLICY.lifetime
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('other',
                          [
-                             Claimant('https://other-realm.test', OWNER.subject),
-                             Claimant(OWNER.issuer, 'user-b'),
+                             Claimant(issuer='https://other-realm.test', subject=OWNER.subject),
+                             Claimant(issuer=OWNER.issuer, subject='user-b'),
                          ])
 async def test_other_identity_gets_conflict_and_changes_nothing(store: Annotated[ComputeStore,
                                                                                  pytest.fixture],
@@ -169,9 +169,9 @@ async def test_failed_generation_keeps_the_confirmed_claim_without_issuing_a_pai
 
     generator.failure = None
     with pytest.raises(ClaimConflict):
-        await store.issue(user_key, Claimant(OWNER.issuer, 'user-b'))
+        await store.issue(user_key, Claimant(issuer=OWNER.issuer, subject='user-b'))
     issued = await store.issue(user_key, OWNER)
-    assert kv.latest(_path(user_key))['current_pair_id'] == issued.keypair.pair_id
+    assert kv.latest(_path(user_key))['current_pair_id'] == issued.pair_id
 
 
 CORRUPTIONS = ('unsupported schema',
@@ -188,7 +188,16 @@ CORRUPTIONS = ('unsupported schema',
                'invalid pair id',
                'extra claimant field',
                'non-canonical pair public key',
-               'damaged private key envelope')
+               'damaged private key envelope',
+               'schema version as text',
+               'missing current pair field',
+               'current pair without pairs',
+               'upper-case pair id',
+               'expiration as a number')
+
+
+def _without(record: dict[str, Any], name: str) -> dict[str, Any]:
+    return {key: value for key, value in record.items() if key != name}
 
 
 def _corruptions(user_key: str, record: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -264,6 +273,30 @@ def _corruptions(user_key: str, record: dict[str, Any]) -> dict[str, dict[str, A
                     '../x': pair
                 }, 'current_pair_id': '../x'
             },
+        'schema version as text':
+            record | {
+                'schema_version': '1'
+            },
+        'missing current pair field':
+            _without(record, 'current_pair_id'),
+        'current pair without pairs':
+            record | {
+                'pairs': {}
+            },
+        'upper-case pair id':
+            record | {
+                'pairs': {
+                    pair_id.upper(): pair
+                }, 'current_pair_id': pair_id.upper()
+            },
+        'expiration as a number':
+            record | {
+                'pairs': {
+                    pair_id: pair | {
+                        'expiration': 1765000000
+                    }
+                }
+            },
         'extra claimant field':
             record | {
                 'claimant': record['claimant'] | {
@@ -289,6 +322,41 @@ def _corruptions(user_key: str, record: dict[str, Any]) -> dict[str, dict[str, A
                 }
             },
     }
+
+
+@pytest.mark.anyio
+async def test_record_in_the_stored_format_of_schema_version_1_is_used(
+        store: Annotated[ComputeStore, pytest.fixture],
+        kv: Annotated[InMemoryKv, pytest.fixture],
+        generator: Annotated[Generator, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    # The literal stored JSON, as earlier versions of the service wrote it.
+    material = await generator()
+    pair_id = 'b' * 32
+    kv.commit(
+        _path(user_key),
+        {
+            'schema_version': 1,
+            'user_public_key': user_key,
+            'claimant': {
+                'issuer': OWNER.issuer, 'subject': OWNER.subject
+            },
+            'pairs': {
+                pair_id: {
+                    'public_key': canonical_public_key(material.public_key),
+                    'private_key': material.private_key,
+                    'expiration': '2026-12-04T14:00:00+00:00',
+                }
+            },
+            'current_pair_id': pair_id,
+        },
+        0)
+
+    issued = await store.issue(user_key, OWNER)
+
+    assert issued.key_id == f'cnk:{record_locator(user_key)}.{pair_id}'
+    assert issued.keypair.private_key == material.private_key
+    assert kv.writes == 1
 
 
 @pytest.mark.anyio
@@ -334,7 +402,7 @@ async def test_deleted_record_or_unavailable_store_fails_closed_without_a_new_cl
     kv.delete_latest(_path(user_key))
     writes = kv.writes
 
-    for claimant in (OWNER, Claimant(OWNER.issuer, 'user-b')):
+    for claimant in (OWNER, Claimant(issuer=OWNER.issuer, subject='user-b')):
         with pytest.raises(ComputeStoreUnavailable):
             await store.issue(user_key, claimant)
     with pytest.raises(ComputeStoreUnavailable):
@@ -353,7 +421,7 @@ async def test_known_limitation_complete_record_loss_allows_a_new_first_claim(
     # The README tells operators to recover from this; see "Backup, restore and loss".
     lost = await store.issue(user_key, OWNER)
     del kv.records[_path(user_key)]
-    other = Claimant(OWNER.issuer, 'user-b')
+    other = Claimant(issuer=OWNER.issuer, subject='user-b')
 
     reissued = await store.issue(user_key, other)
 
@@ -405,15 +473,15 @@ async def test_conflicting_rotation_returns_the_committed_pair_not_the_discarded
     winner_id = 'c' * 32
 
     def competing_rotation(record: dict[str, Any]) -> dict[str, Any]:
-        pair = record['pairs'][first.keypair.pair_id] | {'expiration': '2026-12-04T16:00:00+00:00'}
+        pair = record['pairs'][first.pair_id] | {'expiration': '2026-12-04T16:00:00+00:00'}
         return record | {'pairs': record['pairs'] | {winner_id: pair}, 'current_pair_id': winner_id}
 
     _commit_before_next_write(kv, competing_rotation)
 
     issued = await store.issue(user_key, OWNER)
 
-    assert issued.keypair.pair_id == winner_id
-    assert set(kv.latest(_path(user_key))['pairs']) == {first.keypair.pair_id, winner_id}
+    assert issued.pair_id == winner_id
+    assert set(kv.latest(_path(user_key))['pairs']) == {first.pair_id, winner_id}
 
 
 @pytest.mark.anyio
@@ -432,8 +500,8 @@ async def test_uncertain_write_is_resolved_by_reading_before_any_retry(
     issued = await store.issue(user_key, OWNER)
 
     record = kv.latest(_path(user_key))
-    assert record['current_pair_id'] == issued.keypair.pair_id
-    assert record['pairs'][issued.keypair.pair_id]['public_key'] == issued.keypair.public_key
+    assert record['current_pair_id'] == issued.pair_id
+    assert record['pairs'][issued.pair_id]['public_key'] == issued.keypair.public_key
     assert len(record['pairs']) == 1
     assert await store.resolve(issued.key_id) == issued
 
@@ -475,16 +543,15 @@ async def test_rotation_publishes_new_current_pair_and_keeps_earlier_pairs(
 
     second = await store.issue(user_key, OWNER)
 
-    assert second.keypair.pair_id != first.keypair.pair_id
+    assert second.pair_id != first.pair_id
     assert second.keypair.expiration == clock.now + POLICY.lifetime
     record = kv.latest(_path(user_key))
-    assert record['current_pair_id'] == second.keypair.pair_id
-    assert record['pairs'][first.keypair.pair_id]['expiration'] == '2026-12-04T14:00:00+00:00'
+    assert record['current_pair_id'] == second.pair_id
+    assert record['pairs'][first.pair_id]['expiration'] == '2026-12-04T14:00:00+00:00'
     clock.now = first.keypair.expiration + timedelta(days=30)
     third = await store.issue(user_key, OWNER)
-    assert set(kv.latest(_path(user_key))['pairs']) == {
-        first.keypair.pair_id, second.keypair.pair_id, third.keypair.pair_id
-    }
+    assert set(kv.latest(
+        _path(user_key))['pairs']) == {first.pair_id, second.pair_id, third.pair_id}
 
 
 @pytest.mark.anyio
@@ -511,7 +578,7 @@ async def test_retained_non_current_pair_resolves_while_it_meets_the_minimum(
     path = _path(user_key)
     record = kv.latest(path)
     newer_id = 'b' * 32
-    newer = record['pairs'][first.keypair.pair_id] | {'expiration': '2026-12-04T15:00:00+00:00'}
+    newer = record['pairs'][first.pair_id] | {'expiration': '2026-12-04T15:00:00+00:00'}
     kv.replace_latest(
         path, record | {
             'pairs': record['pairs'] | {
@@ -520,7 +587,7 @@ async def test_retained_non_current_pair_resolves_while_it_meets_the_minimum(
         })
 
     assert await store.resolve(first.key_id) == first
-    assert (await store.issue(user_key, OWNER)).keypair.pair_id == newer_id
+    assert (await store.issue(user_key, OWNER)).pair_id == newer_id
 
 
 @pytest.mark.anyio

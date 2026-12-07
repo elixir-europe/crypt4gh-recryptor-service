@@ -184,10 +184,31 @@ The user approved this plan and the recommendations of all five open questions o
 - Refactor checkpoint: the suite was green before (680 passed, 17 skipped) and after (the same).
   flake8 has no findings; mypy has no new errors.
 
+### Slice 2
+
+- `ClaimRecord`, `Claimant` and `ComputeKeypair` are frozen pydantic models that forbid other
+  fields. They are both the store's domain types and the stored form: `to_data` is
+  `model_dump(mode='json')`. The locator check uses the validation context. A new record comes
+  from `ClaimRecord.first_claim`.
+- A stored pair has no ID field: its ID is its key in `pairs`. `IssuedKey` now holds the
+  `pair_id`, so tests read `issued.pair_id`. `Claimant` takes keyword arguments.
+- `PassphraseCheckRecord` is a model. The private key is not in the `repr` of either record.
+- OpenBao KV responses are read with `KvReadResponse` and `KvWriteResponse`; the request body is
+  a `KvWriteRequest`. `committed_write` in `openbao.py` replaces the two copies of "write, and on
+  a conflict or an uncertain write, read again".
+- New tests: the stored JSON format of both records is read (they passed before the change); an
+  OpenBao failure during the first check record write stops startup; five more invalid claim
+  records (schema version as text, missing `current_pair_id`, a current pair without pairs, an
+  upper-case pair ID, an expiration as a number). A check against the code of `453cd05` showed
+  that the earlier code refused these five records too.
+- Refactor checkpoint: the suite was green before (680 passed) and after (688 passed: 8 new
+  tests). The real-OpenBao suite passed (15 tests). The `assert` in `ComputeStore.issue` was
+  replaced by a read of the current pair through its ID.
+
 ## Progress
 
 - [x] 1. Layering and names
-- [ ] 2. Stored records and the OpenBao client
+- [x] 2. Stored records and the OpenBao client
 - [ ] 3. Runner boundary and user-mode recryption
 - [ ] 4. HTTP API models
 - [ ] 5. Compute wiring

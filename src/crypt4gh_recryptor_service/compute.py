@@ -52,7 +52,7 @@ async def get_compute_key_info(
     except ValueError:
         raise HTTPException(status_code=400, detail='Invalid Crypt4GH public key') from None
     try:
-        issued = await store.issue(public_key, Claimant(identity.iss, identity.sub))
+        issued = await store.issue(public_key, Claimant(issuer=identity.iss, subject=identity.sub))
     except ClaimConflict:
         raise HTTPException(status_code=409, detail={'code': 'key_claim_conflict'}) from None
     except ComputeStoreUnavailable:

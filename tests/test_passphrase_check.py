@@ -7,7 +7,8 @@ runner, so that a wrong passphrase is detected by the Crypt4GH library, not by a
 import asyncio
 from typing import Annotated, Any
 
-from crypt4gh_recryptor_service.openbao import OpenBaoUncertainWrite
+from crypt4gh_recryptor_service.crypt_runner import generate_keypair_material
+from crypt4gh_recryptor_service.openbao import OpenBaoUnavailable, OpenBaoUncertainWrite
 from crypt4gh_recryptor_service.passphrase_check import (check_compute_passphrase,
                                                          CHECK_RECORD_PATH,
                                                          PassphraseCheckFailed)
@@ -115,6 +116,32 @@ def test_deleted_record_or_unavailable_openbao_stops_startup_without_a_new_recor
     kv.unavailable = True
     assert 'OpenBao' in _failure(kv)
     assert kv.writes == writes
+
+
+def test_record_in_the_stored_format_of_schema_version_1_is_accepted(
+        kv: Annotated[InMemoryKv, pytest.fixture]) -> None:
+    # The literal stored JSON, as earlier versions of the service wrote it.
+    material = generate_keypair_material(PASSPHRASE, 'check')
+    kv.commit(
+        CHECK_RECORD_PATH,
+        {
+            'schema_version': 1,
+            'public_key': material['public_key'],
+            'private_key': material['private_key'],
+        },
+        0)
+
+    _check(kv)
+
+    assert kv.writes == 1
+
+
+def test_unavailable_openbao_during_the_first_write_stops_startup(
+        kv: Annotated[InMemoryKv, pytest.fixture]) -> None:
+    kv.fail_next_write('before_commit', OpenBaoUnavailable)
+
+    assert 'OpenBao' in _failure(kv)
+    assert kv.writes == 0
 
 
 @pytest.mark.parametrize('moment', ['before_commit', 'after_commit'])

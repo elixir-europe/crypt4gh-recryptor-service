@@ -11,6 +11,7 @@ from typing import Any, AsyncIterator, Protocol
 from crypt4gh_recryptor_service.config import OpenBaoSettings
 from crypt4gh_recryptor_service.secret_sources import openbao_token, SecretSourceError
 import httpx
+from pydantic import BaseModel, StrictInt, ValidationError
 
 OPENBAO_TIMEOUT_SECS = 5
 CAS_MISMATCH = 'check-and-set parameter did not match'
@@ -32,6 +33,34 @@ class OpenBaoConflict(Exception):
 @dataclass(frozen=True)
 class VersionedData:
     version: int
+    data: dict[str, Any]
+
+
+class _KvVersion(BaseModel):
+    version: StrictInt
+
+
+class _KvRecord(BaseModel):
+    data: dict[str, Any]
+    metadata: _KvVersion
+
+
+class KvReadResponse(BaseModel):
+    """The part of a KV v2 read response that the service uses. Other fields are ignored."""
+    data: _KvRecord
+
+
+class KvWriteResponse(BaseModel):
+    """The part of a KV v2 write response that the service uses. Other fields are ignored."""
+    data: _KvVersion
+
+
+class _CheckAndSet(BaseModel):
+    cas: int
+
+
+class KvWriteRequest(BaseModel):
+    options: _CheckAndSet
     data: dict[str, Any]
 
 
@@ -76,24 +105,17 @@ class OpenBaoKv:
         if response.status_code != 200:
             raise OpenBaoUnavailable
         try:
-            body = response.json()['data']
-            version, data = body['metadata']['version'], body['data']
-        except (ValueError, KeyError, TypeError):
+            record = KvReadResponse.model_validate_json(response.content).data
+        except ValidationError:
             raise OpenBaoUnavailable from None
-        if not isinstance(version, int) or not isinstance(data, dict):
-            raise OpenBaoUnavailable
-        return VersionedData(version, data)
+        return VersionedData(record.metadata.version, record.data)
 
     async def write(self, path: str, data: dict[str, Any], cas: int) -> int:
         """Write a new version if the latest version is cas (0: no record); return its version."""
         url, headers = self._url('data', path), self._headers()
+        body = KvWriteRequest(options=_CheckAndSet(cas=cas), data=data)
         try:
-            response = await self._client.post(
-                url, headers=headers, json={
-                    'options': {
-                        'cas': cas
-                    }, 'data': data
-                })
+            response = await self._client.post(url, headers=headers, json=body.model_dump())
         except httpx.ConnectError as error:
             # No connection was made, so OpenBao did not receive the write.
             raise OpenBaoUnavailable from error
@@ -142,9 +164,19 @@ class OpenBaoKv:
     @staticmethod
     def _written_version(response: httpx.Response) -> int:
         try:
-            version = response.json()['data']['version']
-        except (ValueError, KeyError, TypeError):
+            return KvWriteResponse.model_validate_json(response.content).data.version
+        except ValidationError:
             raise OpenBaoUncertainWrite from None
-        if not isinstance(version, int):
-            raise OpenBaoUncertainWrite
-        return version
+
+
+async def committed_write(kv: KeyValueStore, path: str, data: dict[str, Any], cas: int) -> bool:
+    """Write with check-and-set. True: the write is committed. False: read again to decide.
+
+    False means that another writer changed the record first, or that this write may have been
+    committed. OpenBaoUnavailable means that the write was not committed.
+    """
+    try:
+        await kv.write(path, data, cas)
+        return True
+    except (OpenBaoConflict, OpenBaoUncertainWrite):
+        return False
