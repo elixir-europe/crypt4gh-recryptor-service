@@ -354,6 +354,13 @@ The user approved this plan and the recommendations of all five open questions o
   `HttpUrl` setting).
 - Suite: 709 passed, flake8 has no findings.
 
+### Review fixes
+
+A review of the branch found eight items. Commits `3e570bd` to `836651c` fix them. The
+[findings record](../reviews/2026-12-07-code-review-findings.md), section "Review of the main
+refactoring branch", lists each item. The full suite (712 passed, 17 skipped) and the real-OpenBao
+suite (15 passed) pass after the fixes.
+
 ## Progress
 
 - [x] 1. Layering and names
