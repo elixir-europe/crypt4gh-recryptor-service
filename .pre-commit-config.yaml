@@ -53,5 +53,5 @@ repos:
     rev: 7.1.1
     hooks:
       - id: flake8
-        additional_dependencies: [flake8-quotes==3.3.2]
+        additional_dependencies: [flake8-quotes==3.4.0]
         args: [ '--jobs', '1' ]
