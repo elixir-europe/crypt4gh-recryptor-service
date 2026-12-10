@@ -62,11 +62,10 @@ async def _run_runner_process(given: RunnerInput, arguments: list[str]) -> tuple
     # Do not inherit a credential even when it came from a differently named environment
     # variable: withhold every variable whose value is the passphrase. Only the pipe carries it
     # to the child. A value that only contains a short passphrase, such as PATH, is kept.
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in _WITHHELD_ENVIRONMENT_VARIABLES and (not passphrase or value != passphrase)
-    }
+    env: dict[str, str] = {}
+    for name, value in os.environ.items():
+        if name not in _WITHHELD_ENVIRONMENT_VARIABLES and (not passphrase or value != passphrase):
+            env[name] = value
     try:
         process = await asyncio.create_subprocess_exec(
             sys.executable,

@@ -314,8 +314,10 @@ def test_service_policy_allows_only_claim_records_the_passphrase_check_and_the_c
             'description': 'changed'
         }),
     ]
-    assert [(method, path, _service_status(openbao, token, method, path, body))
-            for method, path, body in denied] == [(method, path, 403) for method, path, _ in denied]
+    statuses = []
+    for method, path, body in denied:
+        statuses.append((method, path, _service_status(openbao, token, method, path, body)))
+    assert statuses == [(method, path, 403) for method, path, _ in denied]
 
 
 def _pulsar_post(compute: RunningCompute, route: str, body: dict[str, str]) -> httpx.Response:

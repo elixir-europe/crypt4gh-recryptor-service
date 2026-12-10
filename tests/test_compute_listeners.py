@@ -253,11 +253,8 @@ def compute_listeners(
 
 def _claim_records(compute_listeners: ComputeListeners) -> dict[str, object]:
     """The claim records; startup also writes the passphrase check record."""
-    return {
-        path: stored
-        for path, stored in compute_listeners.openbao.kv.records.items()
-        if path.startswith('claims/')
-    }
+    records = compute_listeners.openbao.kv.records
+    return {path: records[path] for path in records if path.startswith('claims/')}
 
 
 def test_token_key_request_and_certified_recryption_share_state(
@@ -710,11 +707,8 @@ def test_recryption_failure_does_not_disclose_header_or_private_key(
     response = compute_listeners.request_compute_key(user_key)
     assert response.status_code == 200
     key_id = response.json()['crypt4gh_compute_keypair_id']
-    [record] = [
-        stored.versions[-1]
-        for path, stored in compute_listeners.openbao.kv.records.items()
-        if path.startswith('claims/')
-    ]
+    records = compute_listeners.openbao.kv.records
+    [record] = [records[path].versions[-1] for path in records if path.startswith('claims/')]
     private_key = record['pairs'][key_id.rsplit('.', 1)[1]]['private_key']
     marker_header = base64.b64encode(b'synthetic-sensitive-header-marker').decode()
 

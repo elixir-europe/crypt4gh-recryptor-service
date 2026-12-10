@@ -333,10 +333,8 @@ def field_paths(mode: ServerMode) -> Iterator[tuple[str, ...]]:
 
 
 def section_names(mode: ServerMode) -> set[str]:
-    return {
-        name for name, field in SETTINGS_MODELS[mode].model_fields.items()
-        if _section(field) is not None
-    }
+    fields = SETTINGS_MODELS[mode].model_fields
+    return {name for name in fields if _section(fields[name]) is not None}
 
 
 def environment_name(mode: ServerMode, path: tuple[str, ...]) -> str:

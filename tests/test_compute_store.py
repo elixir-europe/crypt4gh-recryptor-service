@@ -457,10 +457,15 @@ async def test_conflicting_first_claim_by_other_identity_is_reread_and_refused(
         kv: Annotated[InMemoryKv, pytest.fixture],
         user_key: Annotated[str, pytest.fixture]) -> None:
     _commit_before_next_write(
-        kv, lambda _: {
-            'schema_version': 1, 'user_public_key': user_key, 'claimant': {
+        kv,
+        lambda _: {
+            'schema_version': 1,
+            'user_public_key': user_key,
+            'claimant': {
                 'issuer': OWNER.issuer, 'subject': 'user-b'
-            }, 'pairs': {}, 'current_pair_id': None
+            },
+            'pairs': {},
+            'current_pair_id': None
         })
 
     with pytest.raises(ClaimConflict):

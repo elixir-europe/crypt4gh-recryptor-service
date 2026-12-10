@@ -137,7 +137,8 @@ def test_browser_confirmation_is_bounded_and_requires_yes(monkeypatch, answer, r
 
     terminal = Terminal(answer)
     monkeypatch.setattr(browser_test.select,
-                        'select', lambda *args: ([terminal] if ready else [], [], []))
+                        'select',
+                        lambda *args: ([terminal] if ready else [], [], []))
     assert browser_test.confirm_browser_opened(terminal, 1) is expected
 
 

@@ -214,7 +214,8 @@ def test_cleanup_failure_alone_is_reported_as_a_failure(
         tls: Annotated[TlsMaterial, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     monkeypatch.setattr(openbao_server,
-                        'configured_openbao', lambda *args: RecordedServer(fail_close=True))
+                        'configured_openbao',
+                        lambda *args: RecordedServer(fail_close=True))
     monkeypatch.setattr(openbao_server, 'report_once', lambda line: None)
 
     with pytest.raises(OpenBaoTestError, match='synthetic close failure'):

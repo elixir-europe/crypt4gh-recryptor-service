@@ -636,7 +636,8 @@ def test_browser_sign_in_and_galaxy_recryption_with_real_keycloak(tmp_path, tls,
                             assert 'Sign-in complete' in result
 
                             page.route(
-                                f'{GALAXY_ORIGIN}/', lambda route: route.fulfill(
+                                f'{GALAXY_ORIGIN}/',
+                                lambda route: route.fulfill(
                                     status=200, content_type='text/html', body='<html></html>'))
                             page.goto(f'{GALAXY_ORIGIN}/')
                             session_key = os.urandom(32)

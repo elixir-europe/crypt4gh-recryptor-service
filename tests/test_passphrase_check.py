@@ -72,29 +72,36 @@ Record = dict[str, Any]
 # unencrypted private key.
 CORRUPTIONS: dict[str, Callable[[Record, Record], Record]] = {
     'mismatched key pair':
-        lambda record, other: record | {
+        lambda record,
+        other: record | {
             'public_key': other['public_key']
         },
     'unencrypted private key':
-        lambda record, other: other,
+        lambda record,
+        other: other,
     'unsupported schema':
-        lambda record, other: record | {
+        lambda record,
+        other: record | {
             'schema_version': 2
         },
     'unknown field':
-        lambda record, other: record | {
+        lambda record,
+        other: record | {
             'extra': True
         },
     'missing private key':
-        lambda record, other: {
+        lambda record,
+        other: {
             key: value for key, value in record.items() if key != 'private_key'
         },
     'private key is not text':
-        lambda record, other: record | {
+        lambda record,
+        other: record | {
             'private_key': 7
         },
     'damaged private key':
-        lambda record, other: record | {
+        lambda record,
+        other: record | {
             'private_key': record['private_key'][:60]
         },
 }

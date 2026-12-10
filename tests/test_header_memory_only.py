@@ -344,10 +344,8 @@ def test_overlapping_recryptions_return_each_job_its_own_header(
         sealed_header(key.public_key, session_key) for session_key in session_keys_by_job
     ]
 
-    requests = [
-        ComputeService.job_request(header, key, job_key)
-        for header, job_key in zip(input_headers, job_keys)
-    ]
+    pairs = zip(input_headers, job_keys)
+    requests = [ComputeService.job_request(header, key, job_key) for header, job_key in pairs]
 
     async def recrypt_concurrently() -> list[httpx.Response]:
         transport = in_process_transport(compute.internal.app, compute.keys)
@@ -357,8 +355,5 @@ def test_overlapping_recryptions_return_each_job_its_own_header(
 
     responses = asyncio.run(recrypt_concurrently())
 
-    output_headers = [
-        recrypted_header_for(response, job_key, session_key)
-        for response, job_key, session_key in zip(responses, job_keys, session_keys_by_job)
-    ]
+    output_headers = list(map(recrypted_header_for, responses, job_keys, session_keys_by_job))
     exposure.assert_never_exposed(*input_headers, *output_headers, *session_keys_by_job)

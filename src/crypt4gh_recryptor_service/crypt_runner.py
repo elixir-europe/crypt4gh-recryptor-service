@@ -95,9 +95,12 @@ class RecryptWithKeyMaterialInput(RunnerInput):
 
 
 _INPUTS: dict[str, type[RunnerInput]] = {
-    kind.operation: kind
-    for kind in (GenerateKeypairInput, GenerateKeypairMaterialInput, InspectKeypairInput,
-                 InspectKeyMaterialInput, RecryptInput, RecryptWithKeyMaterialInput)
+    kind.operation: kind for kind in (GenerateKeypairInput,
+                                      GenerateKeypairMaterialInput,
+                                      InspectKeypairInput,
+                                      InspectKeyMaterialInput,
+                                      RecryptInput,
+                                      RecryptWithKeyMaterialInput)
 }
 
 

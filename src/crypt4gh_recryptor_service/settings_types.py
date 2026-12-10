@@ -57,9 +57,8 @@ def _host_template(value: str) -> str:
     """A path that may hold the placeholder `{host}`, without a format, and no other."""
     invalid = ValueError('Use no placeholder other than {host}')
     try:
-        fields = [(name, spec, conversion)
-                  for _, name, spec, conversion in Formatter().parse(value)
-                  if name is not None]
+        parts = Formatter().parse(value)
+        fields = [(name, spec, conv) for _, name, spec, conv in parts if name is not None]
     except ValueError:
         raise invalid from None
     if any(field != ('host', '', None) for field in fields):
