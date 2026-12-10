@@ -55,7 +55,7 @@ from pydantic_core import PydanticUndefined
 import truststore
 import yaml
 
-VERSION = '0.2.0'
+VERSION = '0.9.0'
 
 ENV_PREFIX = 'C4GH_RECRYPTOR_'
 ENV_FILE = '.env'
