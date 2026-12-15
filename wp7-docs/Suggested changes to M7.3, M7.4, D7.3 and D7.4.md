@@ -6,7 +6,7 @@ M7.3 and D7.3 are already submitted, so they get only small corrections, and non
 
 ## Which recryptor ran where
 
-The recorded demonstration did not run v0.9.0. It ran version 0.2.0 at commit 25ed776 (July 2026): the M7.4 proof of concept plus the compute-side recryption to a job key and back to the user key. The deployment pinned that commit from its first commit until 2026-12-04. "Tags for citation" below lists the tags for citing both.
+The recorded demonstration did not run v0.9.0. It ran a later development version, commit 25ed776 (July 2026), which extended the M7.4 proof of concept (May 2026) with compute-side recryption to a job key and back to the user key. Its version number was still 0.2.0, as in M7.4. The deployment pinned that commit from its first commit until 2026-12-04. "Tags for citation" below lists the tags for citing both.
 
 |  | Demonstration (M7.5) | v0.9.0 (D7.2) |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ git push origin M7.5-semsec-deployment D7.2-crypt4gh-recryptor
 
 The project plan uses "compute node" for the secure compute environment as a whole, for example "in the context of the compute node" in Activity 3, and "within a Galaxy compute node" in the D7.4 title. D7.1, M7.3 and D7.4 also use it for the host that runs Pulsar, sometimes in the same document. D7.4 uses it only for the Pulsar host.
 
-Add this sentence to the introduction of M7.3, D7.3 and D7.4, as D7.2 now does:
+Add this sentence to the introduction of M7.3, D7.3 and D7.4:
 
 > The project plan uses "compute node" for the secure compute environment as a whole, which it also calls the TRE. In this document, that environment is the Secure Processing Environment (SPE), and "compute node" means only the host that runs the Pulsar job runner.
 
