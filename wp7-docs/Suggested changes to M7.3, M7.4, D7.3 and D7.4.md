@@ -10,11 +10,11 @@ The recorded demonstration did not run v0.9.0. It ran a later development versio
 
 |  | Demonstration (M7.5) | v0.9.0 (D7.2) |
 | --- | --- | --- |
-| Recryptor | Version 0.2.0, commit 25ed776 | Version 0.9.0; the playbooks pin commit 114fbce, which differs only in the version number and formatting |
+| Recryptor | Version 0.2.0, commit 25ed776 | Version 0.9.0; the playbooks pin commit 114fbce, which differs only in the version number and formatting, until PR #3 moves the pin to v0.9.0 |
 | Compute listeners | One listener, port 61358, without authentication; the public proxy forwarded only `/get_compute_key_info` | Public listener (Keycloak token), port 61358; internal listener for Pulsar (pinned client certificate), port 61359 |
 | Compute keys | Files on the recryptor host | Encrypted in OpenBao on the recryptor host |
 | Keycloak | Galaxy sign-in only | Galaxy sign-in, and sign-in of the user part to the compute part |
-| Deployment status | Deployed at BSC | Deployed at BSC with the playbooks, and tested with a shorter scenario: recryptor sign-in through Keycloak, upload of an encrypted dataset, recryption from the Galaxy interface, a simple tool run, and download and local decryption of the output. It runs commit 114fbce until the pin moves to v0.9.0 (see "For the deployment repository"). |
+| Deployment status | Deployed at BSC | Deployed at BSC with the playbooks, and tested with a shorter scenario: recryptor sign-in through Keycloak, upload of an encrypted dataset, recryption from the Galaxy interface, a simple tool run, and download and local decryption of the output. It runs commit 114fbce until PR #3 moves the pin to v0.9.0 (see "For the deployment repository"). |
 
 ## Tags for citation
 
@@ -26,21 +26,21 @@ The documents should cite code at tags, so that a reader finds the code that was
 | crypt4gh-recryptor-service | `M7.5-crypt4gh-recryptor` | `25ed776` (2026-07-14), version 0.2.0 | The recryptor in the demonstration (M7.5; D7.4, step 2 and footnote \[16\]; D7.2, outcomes) | On GitHub since 2026-12-14 |
 | crypt4gh-recryptor-service | `D7.2-crypt4gh-recryptor`, `v0.9.0` | `6768934` | The release (D7.2) | On GitHub |
 | hdtr-semsec-galaxy-crypt4gh-deployment | `M7.5-semsec-deployment` | `50b8a08` (2026-11-27), pinning recryptor `25ed776` and Galaxy `0560207d89` | The deployment as demonstrated (M7.5; D7.4, footnote \[4\]) | To be created by Paul (Sveinung has a local tag only) |
-| hdtr-semsec-galaxy-crypt4gh-deployment | `D7.2-crypt4gh-recryptor` | `ed39da5`; to be moved to the commit with the v0.9.0 pin and the updated UPSTREAM.md | The automated deployment of v0.9.0 (D7.2, "Automated deployment") | To be created by Paul, after the pin update and UPSTREAM.md |
+| hdtr-semsec-galaxy-crypt4gh-deployment | `D7.2-crypt4gh-recryptor` | `ed39da5`; to be moved to the merge commit of PR #3 | The automated deployment of v0.9.0 (D7.2, "Automated deployment") | To be created by Paul, after merging PR #3 |
 | davelopez/galaxy | (none) | `0560207d89`, branch `crypt4gh_demo_fixes` | The Galaxy code in the demonstration | No tag. A fork branch can be rebased or deleted: ask David to tag the commit, e.g. `M7.5-semsec-galaxy`, if D7.4 is to cite it |
 
 ## For the deployment repository (Paul)
 
-Steps 1 and 2 come before the tags, so that the tagged commit pins v0.9.0 and its notes match it.
+PR #3 (https://github.com/elixir-europe/hdtr-semsec-galaxy-crypt4gh-deployment/pull/3) makes the changes to the repository. Merge it before creating the tags, so that the tagged commit pins v0.9.0 and its notes match it.
 
-1. **Update the recryptor pin to v0.9.0 and redeploy.** BSC runs recryptor commit `114fbce`; the four commits from there to v0.9.0 change only the version number, formatting and CI. Replace `114fbce8b9dcc2acb1dbbde481975235e266755d` with `6768934c09fdf1e2c03a468f01b355fb62e312c8` (tag v0.9.0) in `group_vars/all/semsec.yml` (`semsec_recryptor_revision`) and in the three install commands in `USER-WALKTHROUGH.md`. In `RECRYPTOR-AUTH-OPERATIONS.md`, step 1, replace the sentence that calls the revision "not a deployment-approved release": v0.9.0 is the release of D7.2. Then rerun `recryptor.yml`.
-2. **Update the recryptor section of `UPSTREAM.md`.** It describes commit `25ed776`. v0.9.0 fixes four of its items: `/info` reports the mode name; uvicorn and the helpers run without PATH; the user passphrase is passed on. The item on the host as the only certificate name can go too: v0.9.0 reads the certificate paths from its configuration (`tls.cert_path`, `tls.key_path`) and makes a certificate only when the files are missing. One item remains: `mkcert -install` at each start (recryptor issue 14). Add the Chrome private-network preflight, with a link to recryptor issue 15 (https://github.com/elixir-europe/crypt4gh-recryptor-service/issues/15).
-3. **Create and push the tags**, the second one at the commit with steps 1 and 2:
+1. **Review and merge PR #3.** It pins the recryptor to v0.9.0 (`6768934`, tag `D7.2-crypt4gh-recryptor`) in the playbooks, the walkthrough and the operations handoff. It also removes the walltime limit (see recryptor issue 17), moves the open recryptor problems from `UPSTREAM.md` to recryptor issues 14, 15, 17 and 18, and adds two notes to the walkthrough.
+2. **Redeploy.** Rerun `recryptor.yml` and `galaxy.yml`: the recryptor pin and the job configuration changed.
+3. **Create and push the tags**, the second one at the merge commit of PR #3:
 
 ```
 git fetch origin
 git tag M7.5-semsec-deployment 50b8a08
-git tag D7.2-crypt4gh-recryptor <commit with steps 1 and 2>
+git tag D7.2-crypt4gh-recryptor <merge commit of PR #3>
 git push origin M7.5-semsec-deployment D7.2-crypt4gh-recryptor
 ```
 
