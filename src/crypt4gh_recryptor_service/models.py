@@ -8,6 +8,7 @@ from pydantic import (BaseModel,
                       BeforeValidator,
                       ConfigDict,
                       Field,
+                      NonNegativeInt,
                       PlainSerializer,
                       PlainValidator,
                       WithJsonSchema)
@@ -69,6 +70,10 @@ class ComputeKeyInfo(ApiModel):
     compute_keypair_id: KeypairId = Field(alias='crypt4gh_compute_keypair_id')
     compute_keypair_expiration_date: ExpirationDate = Field(
         alias='crypt4gh_compute_keypair_expiration_date')
+    # The lifetime a key pair must have left to start a job. None: the compute part does not
+    # report it (a release before this field).
+    compute_keypair_min_remaining_secs: NonNegativeInt | None = Field(
+        default=None, alias='crypt4gh_compute_keypair_min_remaining_secs')
 
 
 class UserRecryptParams(ApiModel):

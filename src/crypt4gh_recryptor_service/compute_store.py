@@ -197,7 +197,7 @@ class KeyPolicy:
             raise UnknownComputeKey
         return match.group(1), match.group(2)
 
-    def is_usable(self, keypair: ComputeKeypair, now: datetime) -> bool:
+    def has_minimum_remaining(self, keypair: ComputeKeypair, now: datetime) -> bool:
         return keypair.expiration - now >= self.minimum_remaining
 
 
@@ -248,13 +248,34 @@ class ComputeStore:
     def _usable_current_pair_id(self, record: ClaimRecord) -> str | None:
         """The current pair ID, if the pair still meets the minimum remaining lifetime."""
         current_id = record.current_pair_id
-        if current_id is None or not self._policy.is_usable(record.pairs[current_id],
-                                                            self._clock()):
+        if current_id is None or not self._policy.has_minimum_remaining(
+                record.pairs[current_id], self._clock()):
             return None
         return current_id
 
+    @property
+    def minimum_remaining(self) -> timedelta:
+        """The lifetime a pair must have left to be issued, or to start a job."""
+        return self._policy.minimum_remaining
+
     async def resolve(self, key_id: str) -> IssuedKey:
-        """Resolve an issued ID that still meets the minimum remaining lifetime."""
+        """Resolve an issued ID that still meets the minimum remaining lifetime.
+
+        Use this before a job starts, so that the job can finish before the pair expires.
+        """
+        issued = await self._lookup(key_id)
+        if not self._policy.has_minimum_remaining(issued.keypair, self._clock()):
+            raise ExpiredComputeKey
+        return issued
+
+    async def resolve_unexpired(self, key_id: str) -> IssuedKey:
+        """Resolve an issued ID until its pair expires, for a job that has already started."""
+        issued = await self._lookup(key_id)
+        if issued.keypair.expiration <= self._clock():
+            raise ExpiredComputeKey
+        return issued
+
+    async def _lookup(self, key_id: str) -> IssuedKey:
         locator, pair_id = self._policy.parse_key_id(key_id)
         stored = await self._read(_claim_path(locator))
         if stored is None:
@@ -263,8 +284,6 @@ class ComputeStore:
         keypair = record.pairs.get(pair_id)
         if keypair is None:
             raise UnknownComputeKey
-        if not self._policy.is_usable(keypair, self._clock()):
-            raise ExpiredComputeKey
         return self._issued(locator, record, pair_id, keypair)
 
     async def _read(self, path: str) -> VersionedData | None:

@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Annotated, Any
+from typing import Annotated, Any, Awaitable, Callable
 
 from crypt4gh_recryptor_service.app import service_info
 from crypt4gh_recryptor_service.compute_auth import IntrospectionClaims, require_compute_token
@@ -73,7 +73,8 @@ async def get_compute_key_info(
     except ComputeStoreUnavailable:
         raise _store_unavailable() from None
     return ComputeKeyInfoResponse(
-        crypt4gh_compute_public_key=issued.keypair.public_key, **_key_info_fields(issued))
+        crypt4gh_compute_public_key=issued.keypair.public_key,
+        **_key_info_fields(keys.store, issued))
 
 
 @internal_router.post('/recrypt_header_to_job_key')
@@ -81,12 +82,12 @@ async def recrypt_header_to_job_key(
     params: ComputeRecryptHeaderToJobKeyParams,
     keys: Annotated[ComputeKeys, Depends(get_compute_keys)],
 ) -> ComputeRecryptHeaderToJobKeyResponse:
-    issued = await _resolve_or_raise(keys.store, params.compute_keypair_id)
+    issued = await _resolve_or_raise(keys.store.resolve, params.compute_keypair_id)
     header = await keys.recrypt(issued, params.header, params.job_public_key)
     return ComputeRecryptHeaderToJobKeyResponse(
         crypt4gh_header=header,
         crypt4gh_compute_public_key=issued.keypair.public_key,
-        **_key_info_fields(issued))
+        **_key_info_fields(keys.store, issued))
 
 
 @internal_router.post('/recrypt_header_to_user_key')
@@ -94,22 +95,26 @@ async def recrypt_header_to_user_key(
     params: ComputeRecryptHeaderToUserKeyParams,
     keys: Annotated[ComputeKeys, Depends(get_compute_keys)],
 ) -> ComputeRecryptHeaderToUserKeyResponse:
-    issued = await _resolve_or_raise(keys.store, params.compute_keypair_id)
+    # The job has already started, so its outputs are recrypted until the pair expires.
+    issued = await _resolve_or_raise(keys.store.resolve_unexpired, params.compute_keypair_id)
     header = await keys.recrypt(issued, params.header, issued.user_public_key)
-    return ComputeRecryptHeaderToUserKeyResponse(crypt4gh_header=header, **_key_info_fields(issued))
+    return ComputeRecryptHeaderToUserKeyResponse(
+        crypt4gh_header=header, **_key_info_fields(keys.store, issued))
 
 
-def _key_info_fields(issued: IssuedKey) -> dict[str, Any]:
+def _key_info_fields(store: ComputeStore, issued: IssuedKey) -> dict[str, Any]:
     """The compute key pair fields that every compute response has."""
     return {
         'crypt4gh_compute_keypair_id': issued.key_id,
         'crypt4gh_compute_keypair_expiration_date': issued.keypair.expiration,
+        'crypt4gh_compute_keypair_min_remaining_secs': int(store.minimum_remaining.total_seconds()),
     }
 
 
-async def _resolve_or_raise(store: ComputeStore, key_id: str) -> IssuedKey:
+async def _resolve_or_raise(resolve: Callable[[str], Awaitable[IssuedKey]],
+                            key_id: str) -> IssuedKey:
     try:
-        return await store.resolve(key_id)
+        return await resolve(key_id)
     except UnknownComputeKey:
         raise HTTPException(status_code=404, detail='Unknown crypt4gh_compute_keypair_id') from None
     except ExpiredComputeKey:
