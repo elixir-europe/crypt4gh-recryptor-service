@@ -45,4 +45,5 @@ async def recrypt_header(
     return UserRecryptResponse(
         crypt4gh_header=out_header,
         crypt4gh_compute_keypair_id=key_info.compute_keypair_id,
-        crypt4gh_compute_keypair_expiration_date=key_info.compute_keypair_expiration_date)
+        crypt4gh_compute_keypair_expiration_date=key_info.compute_keypair_expiration_date,
+        crypt4gh_compute_keypair_min_remaining_secs=key_info.compute_keypair_min_remaining_secs)

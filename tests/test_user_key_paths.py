@@ -115,7 +115,8 @@ def test_recryption_uses_the_configured_private_key(settings: Annotated[UserSett
         return SimpleNamespace(
             compute_public_key=public_key_pem(compute_key),
             compute_keypair_id='cnk:test',
-            compute_keypair_expiration_date='2099-01-01T00:00:00+00:00')
+            compute_keypair_expiration_date='2099-01-01T00:00:00+00:00',
+            compute_keypair_min_remaining_secs=None)
 
     monkeypatch.setattr(user, 'fetch_compute_key_info', key_info)
     app = create_service(settings, PASSPHRASE).app

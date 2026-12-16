@@ -580,6 +580,20 @@ async def test_resolution_accepts_the_minimum_remaining_lifetime_and_rejects_les
 
 
 @pytest.mark.anyio
+async def test_resolution_until_expiry_accepts_less_than_the_minimum_and_rejects_expired(
+        store: Annotated[ComputeStore, pytest.fixture],
+        clock: Annotated[Clock, pytest.fixture],
+        user_key: Annotated[str, pytest.fixture]) -> None:
+    issued = await store.issue(user_key, OWNER)
+
+    clock.now = issued.keypair.expiration - timedelta(seconds=1)
+    assert await store.resolve_unexpired(issued.key_id) == issued
+    clock.now += timedelta(seconds=1)
+    with pytest.raises(ExpiredComputeKey):
+        await store.resolve_unexpired(issued.key_id)
+
+
+@pytest.mark.anyio
 async def test_retained_non_current_pair_resolves_while_it_meets_the_minimum(
         store: Annotated[ComputeStore, pytest.fixture],
         kv: Annotated[InMemoryKv, pytest.fixture],

@@ -73,6 +73,7 @@ REALM_PATH = '/realms/test'
 GALAXY_ORIGIN = 'https://galaxy.example.org'
 OTHER_ORIGIN = 'https://not-galaxy.example.org'
 COMPUTE_KEYPAIR_ID = 'cnk:synthetic'
+COMPUTE_MIN_REMAINING_SECS = 86400
 COMPUTE_ERROR_MARKER = 'synthetic-compute-error-detail'
 USER_KEY_PASSPHRASE = 'non-secret-user-key-passphrase'
 PASSPHRASE_VARIABLE = passphrase_variable(ServerMode.USER)
@@ -155,6 +156,7 @@ class MockComputeKeyInfoEndpoint(HttpsTestServer):
         self.requests: list[object] = []
         self.error_status: int | None = None
         self.error_payload: dict[str, object] = {'detail': COMPUTE_ERROR_MARKER}
+        self.min_remaining_secs: int | None = COMPUTE_MIN_REMAINING_SECS
 
     @property
     def port(self) -> int:
@@ -168,13 +170,14 @@ class MockComputeKeyInfoEndpoint(HttpsTestServer):
         if self.error_status is not None:
             return _json(self.error_status, self.error_payload)
         expires = datetime.now(timezone.utc) + timedelta(days=1)
-        return _json(
-            200,
-            {
-                'crypt4gh_compute_public_key': public_key_pem(self.private_key),
-                'crypt4gh_compute_keypair_id': COMPUTE_KEYPAIR_ID,
-                'crypt4gh_compute_keypair_expiration_date': expires.isoformat(timespec='seconds'),
-            })
+        key_info: dict[str, object] = {
+            'crypt4gh_compute_public_key': public_key_pem(self.private_key),
+            'crypt4gh_compute_keypair_id': COMPUTE_KEYPAIR_ID,
+            'crypt4gh_compute_keypair_expiration_date': expires.isoformat(timespec='seconds'),
+        }
+        if self.min_remaining_secs is not None:
+            key_info['crypt4gh_compute_keypair_min_remaining_secs'] = self.min_remaining_secs
+        return _json(200, key_info)
 
 
 class RecordingBrowser:
@@ -737,6 +740,21 @@ def test_signed_in_recryption_sends_token_only_to_compute(
     assert response.json()['crypt4gh_compute_keypair_id'] == COMPUTE_KEYPAIR_ID
     assert _recrypted_session_keys(response, user_service.compute.private_key) == [session_key]
     assert ACCESS_TOKEN not in response.text
+
+
+@pytest.mark.parametrize('compute_min_remaining_secs', [COMPUTE_MIN_REMAINING_SECS, None])
+def test_recryption_passes_on_the_minimum_remaining_lifetime_that_compute_reports(
+        user_service: Annotated[UserService, pytest.fixture],
+        compute_min_remaining_secs: int | None) -> None:
+    # None stands for a compute part released before the field existed: Galaxy then decides.
+    user_service.compute.min_remaining_secs = compute_min_remaining_secs
+    assert user_service.complete_sign_in().status_code == 200
+
+    response = user_service.recrypt()
+
+    assert response.status_code == 200
+    assert response.json()['crypt4gh_compute_keypair_min_remaining_secs'] == (
+        compute_min_remaining_secs)
 
 
 @pytest.mark.parametrize('configured_passphrase', [USER_KEY_PASSPHRASE])

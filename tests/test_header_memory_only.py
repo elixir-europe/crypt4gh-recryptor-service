@@ -261,7 +261,8 @@ def user_service(
         return SimpleNamespace(
             compute_public_key=key_info.public_key_pem,
             compute_keypair_id=key_info.keypair_id,
-            compute_keypair_expiration_date=key_info.expiration_date)
+            compute_keypair_expiration_date=key_info.expiration_date,
+            compute_keypair_min_remaining_secs=None)
 
     monkeypatch.setattr(user, 'fetch_compute_key_info', fetch_compute_key_info)
     app = create_service(settings, startup_passphrase).app

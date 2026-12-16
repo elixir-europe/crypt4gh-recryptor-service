@@ -133,7 +133,7 @@ openbao:
 | `keys.passphrase_path` | none | Protected file that holds the private key passphrase |
 | `keys.id_prefix` | `cnk:` | Prefix of compute key pair identifiers |
 | `keys.lifetime_secs` | `604800` (7 days) | Lifetime of a compute key pair |
-| `keys.min_remaining_secs` | `86400` (1 day) | A pair with less remaining lifetime is renewed; must be less than `keys.lifetime_secs` |
+| `keys.min_remaining_secs` | `86400` (1 day) | A pair with less remaining lifetime is renewed, and a job cannot start with it; set it above the longest job time, including the time in the queue. Must be less than `keys.lifetime_secs`. See [Compute key pair expiry](#compute-key-pair-expiry) |
 | `keycloak.introspection_url` | required | HTTPS token introspection endpoint, without credentials in the URL |
 | `keycloak.ca_path` | none (OS trust store) | CA bundle for verifying Keycloak |
 | `keycloak.issuer` | required | Required `iss` claim of accepted tokens |
@@ -625,6 +625,7 @@ Compute mode exposes three header-focused routes:
     - `crypt4gh_compute_public_key`
     - `crypt4gh_compute_keypair_id`
     - `crypt4gh_compute_keypair_expiration_date`
+    - `crypt4gh_compute_keypair_min_remaining_secs`
 
 - `POST /recrypt_header_to_job_key`
   - Request:
@@ -636,6 +637,7 @@ Compute mode exposes three header-focused routes:
     - `crypt4gh_compute_public_key`
     - `crypt4gh_compute_keypair_id`
     - `crypt4gh_compute_keypair_expiration_date`
+    - `crypt4gh_compute_keypair_min_remaining_secs`
 
 - `POST /recrypt_header_to_user_key`
   - Request:
@@ -645,6 +647,24 @@ Compute mode exposes three header-focused routes:
     - `crypt4gh_header` (base64-encoded rewritten header)
     - `crypt4gh_compute_keypair_id`
     - `crypt4gh_compute_keypair_expiration_date`
+    - `crypt4gh_compute_keypair_min_remaining_secs`
+
+### Compute key pair expiry
+
+`keys.min_remaining_secs` is the time that a job can take, from when it is sent until its outputs
+are recrypted:
+
+- `POST /get_compute_key_info` gives a new key pair when the current one has less time left.
+- `POST /recrypt_header_to_job_key` refuses a key pair with less time left, with status 410, so a
+  job does not start when its outputs could not be recrypted.
+- `POST /recrypt_header_to_user_key` recrypts the outputs of a job that has started until the key
+  pair expires. It refuses only an expired key pair, with status 410.
+
+All three responses, and the user-mode `POST /recrypt_header` response, include the setting as
+`crypt4gh_compute_keypair_min_remaining_secs`, so that a client such as Galaxy can tell whether a
+job can still start with the key pair. The user-mode response has the value `null` when the compute
+service does not report it. The compute service applies a changed setting at once. A client that
+stored a lower, earlier value can then send a job that the compute service refuses with status 410.
 
 ### Header-only contract
 

@@ -41,6 +41,8 @@ from crypt4gh_test_data import (encode_header,
 from observation import file_contents
 from openbao_double import InMemoryKv
 
+MIN_REMAINING_SECS = int(KEY_POLICY.minimum_remaining.total_seconds())
+
 VALID_HEADER_BYTES = b'header-bytes'
 RECRYPTED_HEADER_BYTES = b'rewritten-header'
 VALID_HEADER = encode_header(VALID_HEADER_BYTES)
@@ -165,6 +167,7 @@ def test_compute_key_is_reused_and_leaves_no_local_key_state(
     second = client.issue(user_public_key)
 
     assert first == second
+    assert first['crypt4gh_compute_keypair_min_remaining_secs'] == MIN_REMAINING_SECS
     expiration = datetime.fromisoformat(first['crypt4gh_compute_keypair_expiration_date'])
     assert expiration.utcoffset() is not None
     assert file_contents(client.working_dir) == before
@@ -205,6 +208,8 @@ def test_job_recryption_contract_uses_the_issued_pair_and_job_key(
             info['crypt4gh_compute_keypair_id'],
         'crypt4gh_compute_keypair_expiration_date':
             info['crypt4gh_compute_keypair_expiration_date'],
+        'crypt4gh_compute_keypair_min_remaining_secs':
+            MIN_REMAINING_SECS,
     }
     [(header, keypair, encryption_key)] = recryptions
     assert header == VALID_HEADER_BYTES
@@ -229,6 +234,8 @@ def test_user_recryption_contract_encrypts_for_the_claimed_user_key(
             info['crypt4gh_compute_keypair_id'],
         'crypt4gh_compute_keypair_expiration_date':
             info['crypt4gh_compute_keypair_expiration_date'],
+        'crypt4gh_compute_keypair_min_remaining_secs':
+            MIN_REMAINING_SECS,
     }
     [(header, keypair, encryption_key)] = recryptions
     assert header == VALID_HEADER_BYTES
@@ -265,24 +272,44 @@ def test_pair_id_missing_from_its_record_is_404(client: Annotated[ComputeClients
     assert response.status_code == 404
 
 
-@pytest.mark.parametrize('route', ['/recrypt_header_to_job_key', '/recrypt_header_to_user_key'])
-def test_id_below_minimum_remaining_lifetime_is_410(client: Annotated[ComputeClients,
-                                                                      pytest.fixture],
-                                                    recryptions: Annotated[list[Recryption],
-                                                                           pytest.fixture],
-                                                    user_public_key: Annotated[str, pytest.fixture],
-                                                    job_public_key: Annotated[str, pytest.fixture],
-                                                    route: str) -> None:
+def test_job_recryption_with_id_below_minimum_remaining_lifetime_is_410(
+        client: Annotated[ComputeClients, pytest.fixture],
+        recryptions: Annotated[list[Recryption], pytest.fixture],
+        user_public_key: Annotated[str, pytest.fixture],
+        job_public_key: Annotated[str, pytest.fixture]) -> None:
     info = client.issue(user_public_key)
     expiration = datetime.fromisoformat(info['crypt4gh_compute_keypair_expiration_date'])
     client.clock.now = expiration - timedelta(seconds=59)
 
     response = client.post(
-        route, json=_job_request(info['crypt4gh_compute_keypair_id'], job_public_key))
+        '/recrypt_header_to_job_key',
+        json=_job_request(info['crypt4gh_compute_keypair_id'], job_public_key))
 
     assert response.status_code == 410
     assert response.json() == {'detail': 'Expired crypt4gh_compute_keypair_id'}
     assert recryptions == []
+
+
+def test_user_recryption_is_accepted_below_the_minimum_until_the_pair_expires(
+        client: Annotated[ComputeClients, pytest.fixture],
+        recryptions: Annotated[list[Recryption], pytest.fixture],
+        user_public_key: Annotated[str, pytest.fixture]) -> None:
+    # A job that started in time must get its outputs recrypted for the user key pair.
+    info = client.issue(user_public_key)
+    key_id = info['crypt4gh_compute_keypair_id']
+    expiration = datetime.fromisoformat(info['crypt4gh_compute_keypair_expiration_date'])
+
+    client.clock.now = expiration - timedelta(seconds=1)
+    accepted = client.post('/recrypt_header_to_user_key', json=_user_request(key_id))
+    client.clock.now = expiration
+    refused = client.post('/recrypt_header_to_user_key', json=_user_request(key_id))
+
+    assert accepted.status_code == 200
+    assert accepted.json()['crypt4gh_header'] == RECRYPTED_HEADER
+    assert refused.status_code == 410
+    assert refused.json() == {'detail': 'Expired crypt4gh_compute_keypair_id'}
+    [(_, _, encryption_key)] = recryptions
+    assert encryption_key == user_public_key
 
 
 @pytest.mark.parametrize('route', ['/recrypt_header_to_job_key', '/recrypt_header_to_user_key'])
@@ -353,6 +380,7 @@ def test_unavailable_or_invalid_store_is_503_not_404(client: Annotated[ComputeCl
 def test_accepted_recryption_finishes_with_its_pair_while_the_old_id_expires_and_rotates(
         client: Annotated[ComputeClients, pytest.fixture],
         user_public_key: Annotated[str, pytest.fixture],
+        job_public_key: Annotated[str, pytest.fixture],
         monkeypatch: Annotated[pytest.MonkeyPatch, pytest.fixture]) -> None:
     # Replace the command with one that holds the accepted request in flight.
     info = client.issue(user_public_key)
@@ -375,11 +403,13 @@ def test_accepted_recryption_finishes_with_its_pair_while_the_old_id_expires_and
         transport = in_process_transport(client.internal.app, client.keys)
         async with httpx.AsyncClient(transport=transport, base_url='http://test') as internal:
             in_flight = asyncio.create_task(
-                internal.post('/recrypt_header_to_user_key', json=_user_request(old_id)))
+                internal.post(
+                    '/recrypt_header_to_job_key', json=_job_request(old_id, job_public_key)))
             await asyncio.wait_for(accepted.wait(), timeout=5)
             client.clock.now += timedelta(seconds=1)
             rotated = await asyncio.to_thread(client.issue, user_public_key)
-            late = await internal.post('/recrypt_header_to_user_key', json=_user_request(old_id))
+            late = await internal.post(
+                '/recrypt_header_to_job_key', json=_job_request(old_id, job_public_key))
             release.set()
             finished = await asyncio.wait_for(in_flight, timeout=5)
 
