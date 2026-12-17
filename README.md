@@ -1,5 +1,12 @@
 # Crypt4GH Recryptor Service
 
+## Security
+
+[Security](docs/security.md) describes the threat model, how the service protects data, what a
+breach of each part gives an attacker, the known limitations and guidance for deployers. In short:
+the orchestrating Galaxy is not trusted, and the compute side and the user's computer are the trust
+boundary. Read it before deploying the service with real data.
+
 ## Installation
 
 Install mkcert (https://github.com/FiloSottile/mkcert), e.g.:
@@ -7,7 +14,7 @@ Install mkcert (https://github.com/FiloSottile/mkcert), e.g.:
 `brew install mkcert`
 
 For local TLS trust, CA-key risks and possible future alternatives, see
-[TLS and mkcert](docs/tls-and-mkcert.md). The service always uses HTTPS. At each start, the
+[Security](docs/security.md#c-the-user-side), C3. The service always uses HTTPS. At each start, the
 service runs `mkcert -install`. It creates the leaf certificate and its private key at
 `tls.cert_path` and `tls.key_path` (default: in `certs/` in the working directory) if either file
 is missing. It then sets both files to mode `0600`, so that only the service's user can read them.
@@ -360,6 +367,7 @@ and subject. Later requests for the same key must use that identity. A claim doe
 private-key possession or rightful ownership, and it does not separate users' jobs. If a request
 conflicts, another account, including an earlier account, may have claimed the key, or an attempted
 exploit is possible. Use a new keypair for new data; it cannot restore access to existing data.
+See [Security](docs/security.md#b-the-compute-side-recryptor), B2.
 
 Compute mode keeps claims, compute keypairs and the Keycloak client secret in OpenBao. It does not
 create or read local key, claim or index files, and it never falls back to them.
@@ -585,34 +593,9 @@ client scopes does not get the built-in `basic` scope; define it with a subject 
 ### Pulsar credential and job isolation risk
 
 The internal listener authenticates a holder of the pinned certificate's private key, not a
-particular program, user, or job. It does not authorize each recryption request against a Keycloak
-identity. A tool that obtains the private key and can reach the listener could call the recryption
-routes. A tool could also use that authority if it can invoke trusted code as an unrestricted
-recryption proxy. The compute header is sensitive authority: protect it as well as the key.
-
-The compute deployer must protect the client private key, compute headers, job files, and plaintext
-from other users' jobs. Only trusted Pulsar stage-in and output-encryption steps should be able to use
-the client key and invoke recryption. Before enabling the internal path, identify the effective trusted
-and tool identities, key path and permissions, all container mounts including system binds, network reachability,
-and controls on trusted invocation. File permissions do not isolate a tool running as the same
-identity, and a read-only mount still permits reads. Pin the dedicated client public leaf, not its CA;
-the certificate itself is not secret.
-
-For the SemSec demo, the pinned Galaxy revision puts compute headers and key references in the job's
-`configs` directory, which is included in its default Pulsar tool mounts. A tool with permission to
-read the plan could obtain the headers. The [Galaxy PR discussion](https://github.com/galaxyproject/galaxy/pull/23986#issuecomment-7187869472)
-describes this risk and a later mitigation; do not assume that mitigation is in the pinned revision.
-The SemSec playbook includes delivery of the client key and certificate to Pulsar and the public
-leaf to the recryptor in its normal PKI provisioning sequence. The `recryptor-client` tag remains
-available for targeted operations. Deployment requires separate authorization. The Galaxy destination
-configuration names the Pulsar client files and private listener. These are prepared changes, not
-evidence of deployment or successful delivery. The operator handoff is a proposal pending independent
-review. The demo's cross-job isolation, mounts, key access, and invocation controls remain unverified.
-Do not enable the path until delivery and the
-runtime boundary are resolved. After separately authorized deployment,
-operators must verify delivery and the boundary using the [deployment checks](docs/superpowers/plans/2026-11-26-keycloak-recryptor-auth.md#task-4-verify-and-record-the-supported-deployment).
-Do not report the boundary as verified or make an end-to-end security claim until those checks pass.
-Local listener tests do not establish those deployment controls.
+particular program, user or job. The compute header is as sensitive as the key. What the compute
+deployer must protect, and the known gaps in the Galaxy integration, are in
+[Security](docs/security.md#known-limitations) (A1–A11 and B1).
 
 ## Compute-mode API
 

@@ -22,7 +22,7 @@ The service will not integrate with OS key stores or password managers. It will 
 
 ## TLS trust boundary
 
-Replacing `mkcert` or redesigning certificate issuance and browser trust is outside this specification. The [TLS and mkcert discussion](../../tls-and-mkcert.md) records the current behavior, risks and possible future approaches. Do not silently move, delete or replace an existing mkcert CA; other tools may rely on it.
+Replacing `mkcert` or redesigning certificate issuance and browser trust is outside this specification. The [TLS and mkcert discussion](../../security.md#c-the-user-side) records the current behavior, risks and possible future approaches. Do not silently move, delete or replace an existing mkcert CA; other tools may rely on it.
 
 ## Key lifecycle
 
