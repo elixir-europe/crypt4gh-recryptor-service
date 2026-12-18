@@ -590,13 +590,6 @@ claim that contains `keycloak.audience`. In Keycloak 25 and later, the `sub` cla
 `basic`, together with a scope that adds the compute audience. A realm import that defines its own
 client scopes does not get the built-in `basic` scope; define it with a subject (`sub`) mapper.
 
-### Pulsar credential and job isolation risk
-
-The internal listener authenticates a holder of the pinned certificate's private key, not a
-particular program, user or job. The compute header is as sensitive as the key. What the compute
-deployer must protect, and the known gaps in the Galaxy integration, are in
-[Security](docs/security.md#known-limitations) (A1–A11 and B1).
-
 ## Compute-mode API
 
 Compute mode exposes three header-focused routes:
