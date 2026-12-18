@@ -1000,7 +1000,9 @@ the inputs, the parameter values and the outputs. The compute side makes the com
 job script from that description, with its own vetted copies of the tool definitions. Pulsar
 refuses command lines for protected jobs. Galaxy's remote tool evaluation already makes the command
 line on the compute side, but from the tool definition that Galaxy sends, so it is a start, not the
-change. Not covered: Galaxy still chooses the inputs of a job, see GP6.
+change. The pull request evaluates tools before their inputs are decrypted, but refuses remote tool
+evaluation on Pulsar, where the tool runs right after the evaluation.Not covered: Galaxy still 
+chooses the inputs of a job, see GP6.
 
 #### GP2
 
